@@ -49,6 +49,7 @@ interface KidsProjectSetupProps {
   onUpdateConfig: (updates: Partial<ChildrensConfig>) => void;
   onUpdateCharacterBible: (characters: CharacterBibleEntry[]) => void;
   onAuthorNameChange: (name: string) => void;
+  accountAuthorName?: string;
   preferredLayoutMode: 'facing' | 'full-bleed';
   onPreferredLayoutModeChange: (mode: 'facing' | 'full-bleed') => void;
   onGenerateStoryboard: () => void;
@@ -71,6 +72,7 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
   onUpdateConfig,
   onUpdateCharacterBible,
   onAuthorNameChange,
+  accountAuthorName = '',
   preferredLayoutMode,
   onPreferredLayoutModeChange,
   onGenerateStoryboard,
@@ -352,17 +354,33 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
 
         {/* Author Name */}
         <div>
-          <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase tracking-wider mb-1.5">
-            <UserIcon size={13} className="text-blue-600" />
-            Author / Creator Name
-          </label>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase tracking-wider">
+              <UserIcon size={13} className="text-blue-600" />
+              Author / Creator Name
+            </label>
+            {accountAuthorName && (project.authorName || '').trim() !== accountAuthorName && (
+              <button
+                type="button"
+                onClick={() => onAuthorNameChange(accountAuthorName)}
+                className="text-xs font-semibold text-blue-600 hover:text-blue-800 transition-colors"
+              >
+                Use account name ({accountAuthorName})
+              </button>
+            )}
+          </div>
           <input
             type="text"
-            value={project.authorName || ''}
+            value={project.authorName !== undefined ? project.authorName : accountAuthorName}
             onChange={(e) => onAuthorNameChange(e.target.value)}
-            placeholder="e.g., Maya Lin"
+            placeholder={accountAuthorName || 'e.g., Maya Lin'}
             className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-400 focus:border-blue-400 outline-none text-slate-800 text-sm font-medium"
           />
+          {accountAuthorName && (
+            <p className="text-[11px] text-slate-500 mt-1">
+              Auto-filled from your account ({accountAuthorName}) — edit anytime for this book.
+            </p>
+          )}
         </div>
 
         {/* Age Group */}

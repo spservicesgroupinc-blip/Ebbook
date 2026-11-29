@@ -147,10 +147,19 @@ export interface BookProject {
   picturePages?: PicturePage[];
 }
 
+export interface SignupProfile {
+  fullName: string;
+  penName?: string;
+  email?: string;
+}
+
 export interface User {
   username: string;
   folderId: string;
   backendUrl: string; // The Google Apps Script URL
+  fullName?: string;
+  penName?: string;
+  email?: string;
 }
 
 export enum AppView {

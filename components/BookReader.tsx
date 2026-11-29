@@ -242,7 +242,8 @@ export const BookReader: React.FC<BookReaderProps> = ({
             chapterNumber: c.chapterNumber,
             title: c.title,
             content: c.content
-        }))
+        })),
+        authorName
       );
       showNotification("Export Successful! Opening Doc...");
       window.open(url, '_blank');

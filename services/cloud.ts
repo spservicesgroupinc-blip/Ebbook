@@ -1,11 +1,20 @@
 
-import { BookProject, User } from "../types";
+import { BookProject, SignupProfile, User } from "../types";
 
 // --- CONFIGURATION ---
 // PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL INSIDE THE QUOTES BELOW:
-export const BACKEND_URL: string = "https://script.google.com/macros/s/AKfycbxuoZrXJLj_QrpBzlmoTuLKjy8YXR_1yJvJ8tM6cISfMSJdGBfSbTmZ5m85UTyq8Hnp/exec"; 
+export const BACKEND_URL: string = "https://script.google.com/macros/s/AKfycbxLTkt9Q9h-5Uuh7ybThj78h1742p4g4bHZ7nPsTM889VumW5NYVTTEucv-oV7XRav2/exec"; 
 // Example: "https://script.google.com/macros/s/AKfycbx.../exec"
 // ---------------------
+
+/**
+ * Returns the default author credit derived from the signed-in user's account
+ * (prefers penName if set, otherwise fullName).
+ */
+export function getUserDefaultAuthorName(user?: User): string {
+  if (!user) return '';
+  return (user.penName || user.fullName || '').trim();
+}
 
 export const CloudService = {
   
@@ -15,7 +24,7 @@ export const CloudService = {
 
     const response = await fetch(targetUrl, {
       method: 'POST',
-      body: JSON.stringify({ action: 'login', username, password })
+      body: JSON.stringify({ action: 'login', username: username.trim(), password })
     });
     const data = await response.json();
     if (data.status === 'error') throw new Error(data.message);
@@ -23,30 +32,62 @@ export const CloudService = {
     return {
       username: data.username,
       folderId: data.folderId,
-      backendUrl: targetUrl
+      backendUrl: targetUrl,
+      fullName: typeof data.fullName === 'string' && data.fullName.trim() ? data.fullName.trim() : undefined,
+      penName: typeof data.penName === 'string' && data.penName.trim() ? data.penName.trim() : undefined,
+      email: typeof data.email === 'string' && data.email.trim() ? data.email.trim() : undefined,
     };
   },
 
-  async signup(url: string, username: string, password: string): Promise<User> {
+  async signup(
+    url: string,
+    username: string,
+    password: string,
+    profile: SignupProfile
+  ): Promise<User> {
     const targetUrl = url || BACKEND_URL;
     if (!targetUrl) throw new Error("Backend URL is missing.");
 
+    const cleanFullName = (profile.fullName || '').trim();
+    const cleanPenName = (profile.penName || '').trim();
+    const cleanEmail = (profile.email || '').trim();
+
     const response = await fetch(targetUrl, {
       method: 'POST',
-      body: JSON.stringify({ action: 'signup', username, password })
+      body: JSON.stringify({
+        action: 'signup',
+        username: username.trim(),
+        password,
+        fullName: cleanFullName,
+        penName: cleanPenName,
+        email: cleanEmail,
+      })
     });
     const data = await response.json();
     if (data.status === 'error') throw new Error(data.message);
 
+    // Fall back to submitted profile fields so author auto-fill works immediately
+    // even before the user redeploys their updated Apps Script web app.
+    const resolvedFullName =
+      (typeof data.fullName === 'string' && data.fullName.trim()) || cleanFullName || undefined;
+    const resolvedPenName =
+      (typeof data.penName === 'string' && data.penName.trim()) || cleanPenName || undefined;
+    const resolvedEmail =
+      (typeof data.email === 'string' && data.email.trim()) || cleanEmail || undefined;
+
     return {
-      username: data.username,
+      username: data.username || username.trim(),
       folderId: data.folderId,
-      backendUrl: targetUrl
+      backendUrl: targetUrl,
+      fullName: resolvedFullName,
+      penName: resolvedPenName,
+      email: resolvedEmail,
     };
   },
 
   async syncUp(user: User, project: BookProject): Promise<void> {
-    const response = await fetch(user.backendUrl, {
+    const targetUrl = BACKEND_URL || user.backendUrl;
+    const response = await fetch(targetUrl, {
       method: 'POST',
       body: JSON.stringify({ 
         action: 'syncUp', 
@@ -59,7 +100,8 @@ export const CloudService = {
   },
 
   async syncDown(user: User): Promise<BookProject[]> {
-    const response = await fetch(user.backendUrl, {
+    const targetUrl = BACKEND_URL || user.backendUrl;
+    const response = await fetch(targetUrl, {
       method: 'POST',
       body: JSON.stringify({ 
         action: 'syncDown', 
@@ -72,14 +114,23 @@ export const CloudService = {
     return data.projects || [];
   },
 
-  async exportToDoc(user: User, title: string, description: string, chapters: any[]): Promise<string> {
-    const response = await fetch(user.backendUrl, {
+  async exportToDoc(
+    user: User,
+    title: string,
+    description: string,
+    chapters: any[],
+    authorName?: string
+  ): Promise<string> {
+    const targetUrl = BACKEND_URL || user.backendUrl;
+    const resolvedAuthor = (authorName || getUserDefaultAuthorName(user) || '').trim();
+    const response = await fetch(targetUrl, {
       method: 'POST',
       body: JSON.stringify({
         action: 'exportDoc',
         folderId: user.folderId,
         title,
         description,
+        authorName: resolvedAuthor,
         chapters
       })
     });

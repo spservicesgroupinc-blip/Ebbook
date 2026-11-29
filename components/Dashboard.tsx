@@ -27,7 +27,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { researchBookTrends, TrendResult } from '../services/ai';
-import { CloudService } from '../services/cloud';
+import { CloudService, getUserDefaultAuthorName } from '../services/cloud';
 import { exportBookToDocx } from '../services/docxExporter';
 import { exportKidsBookToDocx } from '../services/kidsExport';
 import { getTrimSpec } from '../services/kidsPresets';
@@ -113,9 +113,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
     setExportingDocxId(project.id);
     try {
       if (project.bookType === 'childrens') {
-        await exportKidsBookToDocx(project);
+        const effectiveKidsProject =
+          project.authorName && project.authorName.trim()
+            ? project
+            : { ...project, authorName: getUserDefaultAuthorName(user) };
+        await exportKidsBookToDocx(effectiveKidsProject);
       } else if (project.outline) {
-        await exportBookToDocx(project.outline, project.chapters, project.authorName);
+        await exportBookToDocx(
+          project.outline,
+          project.chapters,
+          project.authorName || getUserDefaultAuthorName(user)
+        );
       }
     } catch (err) {
       console.error('DOCX export failed:', err);
@@ -228,8 +236,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 Lore
               </h1>
               {user && (
-                <p className="text-[10px] text-blue-200 opacity-80 uppercase tracking-widest truncate max-w-[90px] sm:max-w-[160px] mt-0.5">
-                  {user.username}
+                <p
+                  className="text-[11px] text-blue-200/90 font-medium truncate max-w-[120px] sm:max-w-[200px] mt-0.5"
+                  title={`Signed in as ${user.fullName || user.username} (@${user.username})`}
+                >
+                  {user.fullName || user.penName || user.username}
                 </p>
               )}
             </div>

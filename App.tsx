@@ -7,7 +7,7 @@ import { KidsProjectEditor } from './components/KidsProjectEditor';
 import { AuthScreen } from './components/AuthScreen';
 import { writeChapter } from './services/ai';
 import { StorageService } from './services/storage';
-import { CloudService } from './services/cloud';
+import { BACKEND_URL, CloudService, getUserDefaultAuthorName } from './services/cloud';
 import { createDefaultChildrensConfig } from './services/kidsPresets';
 import { Loader2 } from 'lucide-react';
 import { CostTracker } from './components/CostTracker';
@@ -31,24 +31,54 @@ const App: React.FC = () => {
   // Model Selector Modal State
   const [isModelModalOpen, setIsModelModalOpen] = useState(false);
 
+  const resolveDefaultAuthorName = (currentUser?: User): string => {
+    const accountName = getUserDefaultAuthorName(currentUser);
+    if (accountName) return accountName;
+    return (localStorage.getItem('lore_author_name') || '').trim();
+  };
+
+  const backfillBlankAuthorNames = (
+    list: BookProject[],
+    defaultAuthor: string
+  ): BookProject[] => {
+    const cleanDefault = defaultAuthor.trim();
+    if (!cleanDefault) return list;
+    return list.map((p) =>
+      p.authorName && p.authorName.trim()
+        ? p
+        : { ...p, authorName: cleanDefault }
+    );
+  };
+
   // Initial Load from Storage
   useEffect(() => {
     const loadData = async () => {
       try {
-        const savedUser = localStorage.getItem('lore_user');
-        if (savedUser) {
-          setUser(JSON.parse(savedUser));
+        const savedUserRaw = localStorage.getItem('lore_user');
+        let parsedUser: User | undefined;
+        if (savedUserRaw) {
+          const restored = JSON.parse(savedUserRaw) as User;
+          parsedUser = BACKEND_URL ? { ...restored, backendUrl: BACKEND_URL } : restored;
+          if (BACKEND_URL && restored.backendUrl !== BACKEND_URL) {
+            localStorage.setItem('lore_user', JSON.stringify(parsedUser));
+          }
+          setUser(parsedUser);
+          const accountAuthor = getUserDefaultAuthorName(parsedUser);
+          if (accountAuthor) {
+            localStorage.setItem('lore_author_name', accountAuthor);
+          }
         }
 
         const loadedProjects = await StorageService.getAllProjects();
-        setProjects(loadedProjects);
+        const defaultAuthor = resolveDefaultAuthorName(parsedUser);
+        setProjects(backfillBlankAuthorNames(loadedProjects, defaultAuthor));
         
         const lastActiveId = await StorageService.getActiveProjectId();
         if (lastActiveId && loadedProjects.find(p => p.id === lastActiveId)) {
           setActiveProjectId(lastActiveId);
           setView(AppView.EDITOR);
           window.history.replaceState({ view: AppView.EDITOR, projectId: lastActiveId }, '');
-        } else if (savedUser) {
+        } else if (savedUserRaw) {
            setView(AppView.DASHBOARD);
         }
       } catch (e) {
@@ -229,7 +259,7 @@ const App: React.FC = () => {
   // --- End Generator Logic ---
 
   const handleCreateProject = () => {
-    const savedAuthorName = localStorage.getItem('lore_author_name') || '';
+    const savedAuthorName = resolveDefaultAuthorName(user);
     const newProject: BookProject = {
       id: crypto.randomUUID(),
       title: 'Untitled Manuscript',
@@ -250,7 +280,7 @@ const App: React.FC = () => {
   };
 
   const handleCreateChildrensProject = () => {
-    const savedAuthorName = localStorage.getItem('lore_author_name') || '';
+    const savedAuthorName = resolveDefaultAuthorName(user);
     const newProject: BookProject = {
       id: crypto.randomUUID(),
       title: "Untitled Children's Book",
@@ -295,7 +325,10 @@ const App: React.FC = () => {
       seriesId: typeof imported.seriesId === 'string' ? imported.seriesId : undefined,
       seriesIndex: typeof imported.seriesIndex === 'number' ? imported.seriesIndex : undefined,
       audioVoice: typeof imported.audioVoice === 'string' ? imported.audioVoice : undefined,
-      authorName: typeof imported.authorName === 'string' ? imported.authorName : undefined,
+      authorName:
+        typeof imported.authorName === 'string' && imported.authorName.trim()
+          ? imported.authorName
+          : resolveDefaultAuthorName(user),
       bookType: isKids ? 'childrens' : 'standard',
       childrensConfig: isKids
         ? createDefaultChildrensConfig(imported.childrensConfig)
@@ -316,7 +349,7 @@ const App: React.FC = () => {
   };
 
   const handleCreateProjectFromTrend = (trend: MarketTrendIdea) => {
-    const savedAuthorName = localStorage.getItem('lore_author_name') || '';
+    const savedAuthorName = resolveDefaultAuthorName(user);
     const ideaTitle = (trend.bookTitle || trend.genre || 'Untitled Book Idea').trim();
     const isChildrensTrend = trend.category === 'childrens';
 
@@ -445,7 +478,7 @@ ${priorBeats}
          currentStep: 0,
          seriesId,
          seriesIndex: nextIndex,
-         authorName: originalProject.authorName || localStorage.getItem('lore_author_name') || '',
+         authorName: originalProject.authorName || resolveDefaultAuthorName(user),
          audioVoice: originalProject.audioVoice,
          bookType: 'childrens',
          childrensConfig: carriedConfig,
@@ -486,7 +519,7 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
       currentStep: 0,
       seriesId: seriesId,
       seriesIndex: nextIndex,
-      authorName: originalProject.authorName || localStorage.getItem('lore_author_name') || '',
+      authorName: originalProject.authorName || resolveDefaultAuthorName(user),
       bookType: 'standard',
     };
 
@@ -524,14 +557,19 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
     window.history.pushState({ view: AppView.DASHBOARD }, '');
   };
 
-  const handleLogin = async (user: User) => {
+  const handleLogin = async (loggedInUser: User) => {
     setIsLoggingIn(true);
-    setUser(user);
-    localStorage.setItem('lore_user', JSON.stringify(user));
+    setUser(loggedInUser);
+    localStorage.setItem('lore_user', JSON.stringify(loggedInUser));
+
+    const accountAuthor = getUserDefaultAuthorName(loggedInUser);
+    if (accountAuthor) {
+      localStorage.setItem('lore_author_name', accountAuthor);
+    }
 
     try {
         // Automatically sync down from cloud to get previous books
-        const cloudProjects = await CloudService.syncDown(user);
+        const cloudProjects = await CloudService.syncDown(loggedInUser);
         
         // Merge Strategy: Combine cloud and local. If ID exists in both, prefer the one with newer timestamp.
         setProjects(prev => {
@@ -548,13 +586,20 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
                     merged.push(cp);
                 }
             });
+            const hydrated = backfillBlankAuthorNames(
+              merged,
+              accountAuthor || (localStorage.getItem('lore_author_name') || '')
+            );
             // Persist merged state to local storage immediately
-            StorageService.saveAllProjects(merged);
-            return merged;
+            StorageService.saveAllProjects(hydrated);
+            return hydrated;
         });
 
     } catch(e) {
         console.error("Auto-sync on login failed", e);
+        if (accountAuthor) {
+          setProjects(prev => backfillBlankAuthorNames(prev, accountAuthor));
+        }
         // We continue to dashboard even if sync fails, so user isn't stuck
     } finally {
         setIsLoggingIn(false);
@@ -565,6 +610,7 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
   const handleLogout = () => {
     setUser(undefined);
     localStorage.removeItem('lore_user');
+    localStorage.removeItem('lore_author_name');
     setView(AppView.AUTH);
   };
 
@@ -580,7 +626,7 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
               merged.push(cp);
           }
       });
-      setProjects(merged);
+      setProjects(backfillBlankAuthorNames(merged, resolveDefaultAuthorName(user)));
   };
 
   const activeProject = projects.find(p => p.id === activeProjectId);

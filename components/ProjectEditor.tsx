@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { BookProject, BookOutline, ChapterContent, WritingStyle, User } from '../types';
 import { generateOutline, generateImage } from '../services/ai';
+import { getUserDefaultAuthorName } from '../services/cloud';
 import {
   ModelPreferences,
   ModelPreferencesService,
@@ -119,6 +120,9 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
     }
   };
 
+  const accountAuthorName = getUserDefaultAuthorName(user);
+  const effectiveAuthorName = project.authorName !== undefined ? project.authorName : accountAuthorName;
+
   const handleAuthorNameChange = (name: string) => {
     localStorage.setItem('lore_author_name', name);
     updateProject({ authorName: name });
@@ -129,7 +133,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
     setIsProcessing(true);
     setError(null);
     try {
-      const trimmedAuthor = (project.authorName || '').trim();
+      const trimmedAuthor = (effectiveAuthorName || '').trim();
       const authorInstruction = trimmedAuthor
         ? `Author / Writer Credit: Place the author's name "${trimmedAuthor}" cleanly at the bottom center of the cover (e.g., "BY ${trimmedAuthor.toUpperCase()}" or "${trimmedAuthor}") in legible, balanced typography matching the cover style. Spell "${trimmedAuthor}" with exact accuracy.`
         : `Do NOT invent or add any placeholder author name.`;
@@ -293,18 +297,31 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
               />
 
               <div className="mt-10 bg-slate-50 border border-slate-100 rounded-xl p-6">
-                 <div className="flex items-center gap-2 mb-2">
-                    <UserIcon size={18} className="text-blue-600" />
-                    <h3 className="font-bold text-slate-800">Author / Creator Name</h3>
+                 <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2">
+                       <UserIcon size={18} className="text-blue-600" />
+                       <h3 className="font-bold text-slate-800">Author / Creator Name</h3>
+                    </div>
+                    {accountAuthorName && effectiveAuthorName.trim() !== accountAuthorName && (
+                       <button
+                         type="button"
+                         onClick={() => handleAuthorNameChange(accountAuthorName)}
+                         className="text-xs font-semibold text-blue-600 hover:text-blue-800 transition-colors"
+                       >
+                         Use account name ({accountAuthorName})
+                       </button>
+                    )}
                  </div>
                  <p className="text-xs text-slate-500 mb-3">
-                    Attached to your book cover art (printed at the bottom as the writer/creator) and your exported PDF and DOCX title pages.
+                    {accountAuthorName
+                      ? `Auto-filled from your account (${accountAuthorName}). Edit anytime if this book uses a different byline.`
+                      : 'Attached to your book cover art (printed at the bottom as the writer/creator) and your exported PDF and DOCX title pages.'}
                  </p>
                  <input
                     type="text"
-                    value={project.authorName || ''}
+                    value={effectiveAuthorName}
                     onChange={(e) => handleAuthorNameChange(e.target.value)}
-                    placeholder="Enter your name or pen name (e.g., Jordan Vance)"
+                    placeholder={accountAuthorName || 'Enter your name or pen name (e.g., Jordan Vance)'}
                     className="w-full px-4 py-3 bg-white border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-400 focus:border-blue-400 outline-none text-slate-800 placeholder:text-slate-400 text-sm font-medium"
                  />
               </div>
@@ -420,7 +437,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
                  onRegenerate={handleCreateOutline}
                  onGenerateCover={handleGenerateCover}
                  onUpdateOutline={handleUpdateOutline}
-                 authorName={project.authorName || ''}
+                 authorName={effectiveAuthorName}
                  onAuthorNameChange={handleAuthorNameChange}
                />
                
@@ -453,7 +470,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
               }}
               onUpdateOutline={handleUpdateOutline}
               user={user}
-              authorName={project.authorName || ''}
+              authorName={effectiveAuthorName}
               onAuthorNameChange={handleAuthorNameChange}
             />
           )}

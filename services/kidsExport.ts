@@ -1015,7 +1015,7 @@ export async function exportKidsBookToGoogleDocs(
     content: `${p.storyText}\n\n[Illustration Brief: ${p.illustrationPrompt}]`,
   }));
 
-  return CloudService.exportToDoc(user, title, description, chaptersPayload);
+  return CloudService.exportToDoc(user, title, description, chaptersPayload, project.authorName);
 }
 
 export function getKdpReadinessSummary(project: BookProject) {

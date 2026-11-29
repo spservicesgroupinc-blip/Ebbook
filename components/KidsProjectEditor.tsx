@@ -11,6 +11,7 @@ import {
   generateChildrensStoryboard,
   generateImageWithMeta,
 } from '../services/ai';
+import { getUserDefaultAuthorName } from '../services/cloud';
 import {
   ModelPreferences,
   ModelPreferencesService,
@@ -110,6 +111,10 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
     });
   };
 
+  const accountAuthorName = getUserDefaultAuthorName(user);
+  const effectiveAuthorName =
+    project.authorName !== undefined ? project.authorName : accountAuthorName;
+
   const handleAuthorNameChange = (name: string) => {
     localStorage.setItem('lore_author_name', name);
     updateProject({ authorName: name });
@@ -187,7 +192,7 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
       const prompt = composeChildrensCoverPrompt(
         project.outline.title,
         project.outline.description,
-        project.authorName || '',
+        effectiveAuthorName,
         config,
         characterBible
       );
@@ -408,6 +413,7 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
                 updateProject({ characterBible: chars })
               }
               onAuthorNameChange={handleAuthorNameChange}
+              accountAuthorName={accountAuthorName}
               preferredLayoutMode={preferredLayoutMode}
               onPreferredLayoutModeChange={setPreferredLayoutMode}
               onGenerateStoryboard={handleGenerateStoryboard}
@@ -428,7 +434,7 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
               config={config}
               characterBible={characterBible}
               pages={picturePages}
-              authorName={project.authorName || ''}
+              authorName={effectiveAuthorName}
               onAuthorNameChange={handleAuthorNameChange}
               onUpdateOutline={handleUpdateOutline}
               onUpdateConfig={handleUpdateConfig}
