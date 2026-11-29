@@ -51,6 +51,83 @@ interface UsagePayload {
   cost?: number;
 }
 
+async function compactImageForUpload(
+  input: string,
+  maxDimension = 896,
+  quality = 0.8
+): Promise<string> {
+  if (typeof input !== 'string' || !input.trim()) return input;
+  // Skip small images (< ~350KB base64) or non-browser environments
+  if (input.length < 480_000 || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return input;
+  }
+
+  const isDataUrl = /^data:image\//i.test(input);
+  const srcUrl = isDataUrl ? input : `data:image/jpeg;base64,${input}`;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const largest = Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height);
+        const scale = largest > maxDimension ? maxDimension / largest : 1;
+        const targetW = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+        const targetH = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(input);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+
+        const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (isDataUrl) {
+          resolve(compressedDataUrl.length < input.length ? compressedDataUrl : input);
+        } else {
+          const commaIdx = compressedDataUrl.indexOf(',');
+          const rawB64 = commaIdx !== -1 ? compressedDataUrl.slice(commaIdx + 1) : compressedDataUrl;
+          resolve(rawB64.length < input.length ? rawB64 : input);
+        }
+      } catch {
+        resolve(input);
+      }
+    };
+    img.onerror = () => resolve(input);
+    img.src = srcUrl;
+  });
+}
+
+async function prepareSourcesForApi(sources: Source[]): Promise<Source[]> {
+  if (!Array.isArray(sources) || sources.length === 0) return [];
+  return Promise.all(
+    sources.map(async (source) => {
+      if (!source) return source;
+      // The server only reads `transcription` for AUDIO sources; never upload raw base64 audio blobs.
+      if (source.type === 'AUDIO') {
+        return {
+          ...source,
+          content: '',
+        };
+      }
+      if (source.type === 'IMAGE' && source.content) {
+        const compacted = await compactImageForUpload(source.content, 896, 0.78);
+        return {
+          ...source,
+          content: compacted,
+          mimeType: compacted !== source.content ? 'image/jpeg' : source.mimeType,
+        };
+      }
+      return source;
+    })
+  );
+}
+
 async function postAI<T extends { usage?: UsagePayload | null }>(
   endpoint: string,
   payload: unknown = {}
@@ -61,14 +138,41 @@ async function postAI<T extends { usage?: UsagePayload | null }>(
     body: JSON.stringify(payload),
   });
 
-  const data = await response.json().catch(() => ({}));
+  const rawText = await response.text().catch(() => '');
+  let data: any = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = {};
+    }
+  }
 
   if (!response.ok) {
-    const err = new Error(
-      data?.error || `Request failed (${response.status})`
-    ) as Error & { status?: number };
+    let message = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+    if (!message) {
+      if (response.status === 413) {
+        message =
+          'Request payload exceeded the server upload limit (4.5 MB). Try using fewer or smaller reference images.';
+      } else if (response.status === 504) {
+        message =
+          'The AI request timed out on the server. Please try again or switch to a faster model preset.';
+      } else if (response.status === 404) {
+        message =
+          `AI API route /api/ai/${endpoint} was not found (404). Please redeploy the backend API.`;
+      } else if (rawText && !rawText.trimStart().startsWith('<')) {
+        message = `${rawText.trim().slice(0, 220)} (${response.status})`;
+      } else {
+        message = `AI server request failed (${response.status}). Check your deployment logs and OPENROUTER_API_KEY.`;
+      }
+    }
+    const err = new Error(message) as Error & { status?: number };
     err.status = response.status;
     throw err;
+  }
+
+  if (!data || typeof data !== 'object') {
+    throw new Error('AI server returned an unexpected non-JSON response.');
   }
 
   if (data?.usage) {
@@ -132,10 +236,11 @@ export const extractCharactersFromNotes = async (
   modelOverride?: string
 ): Promise<Array<{ name: string; role: string; visualDescriptor: string }>> => {
   const model = modelOverride || ModelPreferencesService.getPreferences().writing;
+  const safeSources = await prepareSourcesForApi(sources);
   const data = await postAI<{
     characters: Array<{ name: string; role: string; visualDescriptor: string }>;
     usage?: UsagePayload | null;
-  }>('characters', { sources, childrensConfig, model });
+  }>('characters', { sources: safeSources, childrensConfig, model });
   return Array.isArray(data.characters) ? data.characters : [];
 };
 
@@ -156,13 +261,14 @@ export const describeCharacterFromPhoto = async (
 ): Promise<PhotoCharacterDescription> => {
   const model =
     options?.modelOverride || ModelPreferencesService.getPreferences().writing;
+  const compactedPhoto = await compactImageForUpload(photoBase64, 1024, 0.82);
   const data = await postAI<{
     suggestedName: string;
     subjectType: 'pet' | 'person' | 'character';
     visualDescriptor: string;
     usage?: UsagePayload | null;
   }>('character-from-photo', {
-    photoBase64,
+    photoBase64: compactedPhoto,
     name: options?.name,
     role: options?.role,
     artStylePrompt: options?.artStylePrompt,
@@ -181,10 +287,11 @@ export const generateOutline = async (
   modelOverride?: string
 ): Promise<BookOutline> => {
   const model = modelOverride || ModelPreferencesService.getPreferences().writing;
+  const safeSources = await prepareSourcesForApi(sources);
   const data = await postAI<{
     outline: BookOutline;
     usage?: UsagePayload | null;
-  }>('outline', { sources, customInstruction, model, mode: 'standard' });
+  }>('outline', { sources: safeSources, customInstruction, model, mode: 'standard' });
   return data.outline;
 };
 
@@ -197,6 +304,7 @@ export const generateChildrensStoryboard = async (
   modelOverride?: string
 ): Promise<GeneratedStoryboardResult> => {
   const model = modelOverride || ModelPreferencesService.getPreferences().writing;
+  const safeSources = await prepareSourcesForApi(sources);
   const compactBible = characterBible.map((c) => ({
     id: c.id,
     name: c.name,
@@ -207,7 +315,7 @@ export const generateChildrensStoryboard = async (
     storyboard: GeneratedStoryboardResult;
     usage?: UsagePayload | null;
   }>('outline', {
-    sources,
+    sources: safeSources,
     customInstruction,
     model,
     mode: 'childrens-storyboard',
@@ -229,6 +337,13 @@ export const generateImageWithMeta = async (
 ): Promise<GeneratedImageResult> => {
   const model =
     options?.modelOverride || ModelPreferencesService.getPreferences().image;
+  const compactedRefs = Array.isArray(options?.referenceImages)
+    ? await Promise.all(
+        options.referenceImages
+          .slice(0, 4)
+          .map((img) => compactImageForUpload(img, 768, 0.78))
+      )
+    : [];
   const data = await postAI<{
     image: string;
     mimeType?: string;
@@ -239,7 +354,7 @@ export const generateImageWithMeta = async (
     aspectRatio,
     model,
     mode: options?.mode || 'cover',
-    referenceImages: options?.referenceImages || [],
+    referenceImages: compactedRefs,
   });
   return {
     image: data.image,
@@ -268,10 +383,11 @@ export const writeChapter = async (
   modelOverride?: string
 ): Promise<string> => {
   const model = modelOverride || ModelPreferencesService.getPreferences().writing;
+  const safeSources = await prepareSourcesForApi(sources);
   const data = await postAI<{
     content: string;
     usage?: UsagePayload | null;
-  }>('chapter', { chapter, outline, sources, style, model });
+  }>('chapter', { chapter, outline, sources: safeSources, style, model });
   return data.content || '';
 };
 

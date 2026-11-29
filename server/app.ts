@@ -1,8 +1,8 @@
 import "dotenv/config";
 import express from "express";
-import type { Request, Response } from "express";
-import { findPreset } from "../services/models";
-import type { ModelTask } from "../services/models";
+import type { NextFunction, Request, Response } from "express";
+import { findPreset } from "../services/models.js";
+import type { ModelTask } from "../services/models.js";
 
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
@@ -621,7 +621,7 @@ Provide exactly 5 distinct, high-potential trends.`;
   // 2. Audio Transcription
   router.post("/transcribe", async (req: Request, res: Response) => {
     try {
-      const { base64Audio, mimeType, model } = req.body as {
+      const { base64Audio, mimeType, model } = (req.body || {}) as {
         base64Audio?: string;
         mimeType?: string;
         model?: string;
@@ -675,7 +675,7 @@ Provide exactly 5 distinct, high-potential trends.`;
   // 2b. Auto-Extract Characters from Notes (Children's Book Character Bible)
   router.post("/characters", async (req: Request, res: Response) => {
     try {
-      const { sources = [], childrensConfig, model } = req.body as {
+      const { sources = [], childrensConfig, model } = (req.body || {}) as {
         sources?: SourcePayload[];
         childrensConfig?: Record<string, any>;
         model?: string;
@@ -784,7 +784,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
   // 2c. Analyze Uploaded Photo (Dog/Pet or Person) to Create Cartoon Character Descriptor
   router.post("/character-from-photo", async (req: Request, res: Response) => {
     try {
-      const { photoBase64, name, role, artStylePrompt, model } = req.body as {
+      const { photoBase64, name, role, artStylePrompt, model } = (req.body || {}) as {
         photoBase64?: string;
         name?: string;
         role?: string;
@@ -909,7 +909,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
         childrensConfig,
         characterBible = [],
         preferredLayoutMode = "full-bleed",
-      } = req.body as {
+      } = (req.body || {}) as {
         sources?: SourcePayload[];
         customInstruction?: string;
         model?: string;
@@ -1281,7 +1281,7 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         model,
         mode = "cover",
         referenceImages = [],
-      } = req.body as {
+      } = (req.body || {}) as {
         prompt?: string;
         aspectRatio?: string;
         model?: string;
@@ -1471,7 +1471,7 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         sources = [],
         style = "standard",
         model,
-      } = req.body as {
+      } = (req.body || {}) as {
         chapter?: ChapterOutlinePayload;
         outline?: BookOutlinePayload;
         sources?: SourcePayload[];
@@ -1574,7 +1574,7 @@ ${
         mode = "standard",
         storyStyle,
         ageGroup,
-      } = req.body as {
+      } = (req.body || {}) as {
         currentContent?: string;
         instruction?: string;
         model?: string;
@@ -1642,7 +1642,7 @@ Return ONLY the rewritten text in Markdown format. Do not add conversational fil
   // 7. Text-to-Speech via OpenRouter /audio/speech
   router.post("/speech", async (req: Request, res: Response) => {
     try {
-      const { text, voiceName = "Kore", model } = req.body as {
+      const { text, voiceName = "Kore", model } = (req.body || {}) as {
         text?: string;
         voiceName?: string;
         model?: string;
@@ -1702,20 +1702,122 @@ Return ONLY the rewritten text in Markdown format. Do not add conversational fil
   return router;
 }
 
+const SAFE_REWRITTEN_API_PATH_RE = /^[a-zA-Z0-9/_-]+$/;
+
 export function createApiApp(): express.Express {
   const app = express();
-  app.use(express.json({ limit: "50mb" }));
+  const jsonParser = express.json({ limit: "50mb" });
+
+  // Restore /api/* paths when Vercel rewrites /api/(.*) -> /api/index?__path=$1
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const rawUrl = req.url || "/";
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl, "http://localhost");
+    } catch {
+      res.status(400).json({ error: "Malformed request URL." });
+      return;
+    }
+
+    const rewrittenPath = parsed.searchParams.get("__path");
+    if (rewrittenPath !== null) {
+      const cleaned = rewrittenPath.replace(/^\/+/, "");
+      if (
+        !cleaned ||
+        cleaned.includes("..") ||
+        cleaned.includes("//") ||
+        !SAFE_REWRITTEN_API_PATH_RE.test(cleaned)
+      ) {
+        res.status(400).json({ error: "Invalid API route path." });
+        return;
+      }
+
+      parsed.searchParams.delete("__path");
+      const remainingQuery = parsed.searchParams.toString();
+      req.url = `/api/${cleaned}${remainingQuery ? `?${remainingQuery}` : ""}`;
+    }
+
+    next();
+  });
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    // If a serverless host already consumed the body stream and pre-parsed req.body,
+    // avoid hanging in body-parser while leaving live streams untouched for express.json().
+    if (req.readableEnded) {
+      const existingBody = (req as Request & { body?: unknown }).body;
+      if (typeof existingBody === "string" && existingBody.trim()) {
+        try {
+          req.body = JSON.parse(existingBody);
+        } catch {
+          res.status(400).json({ error: "Invalid JSON request body." });
+          return;
+        }
+      }
+      if (req.body !== undefined) {
+        next();
+        return;
+      }
+    }
+    jsonParser(req, res, next);
+  });
 
   const aiRouter = createAiRouter();
   app.use("/api/ai", aiRouter);
   app.use("/ai", aiRouter);
 
-  app.get("/api/health", (_req: Request, res: Response) => {
+  const handleHealth = (_req: Request, res: Response) => {
     res.json({
       ok: true,
       configured: Boolean(process.env.OPENROUTER_API_KEY?.trim()),
     });
+  };
+
+  app.get("/api/health", handleHealth);
+  app.get("/health", handleHealth);
+
+  app.use("/api", (_req: Request, res: Response) => {
+    res.status(404).json({ error: "API endpoint not found." });
   });
+
+  app.use(
+    (
+      err: any,
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ) => {
+      if (!err) {
+        next();
+        return;
+      }
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const status = Number(err.status || err.statusCode || 500);
+      if (err.type === "entity.too.large" || status === 413) {
+        res.status(413).json({
+          error:
+            "Request payload is too large. Try using fewer or smaller images.",
+        });
+        return;
+      }
+      if (err.type === "entity.parse.failed" || (err instanceof SyntaxError && status === 400)) {
+        res.status(400).json({ error: "Invalid JSON request payload." });
+        return;
+      }
+      if (req.path.startsWith("/api") || req.path.startsWith("/ai")) {
+        res.status(status >= 400 && status < 600 ? status : 500).json({
+          error:
+            typeof err.message === "string" && err.message
+              ? err.message
+              : "Unexpected server error.",
+        });
+        return;
+      }
+      next(err);
+    }
+  );
 
   return app;
 }
