@@ -3,7 +3,7 @@ import { BookProject, SignupProfile, User } from "../types";
 
 // --- CONFIGURATION ---
 // PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL INSIDE THE QUOTES BELOW:
-export const BACKEND_URL: string = "https://script.google.com/macros/s/AKfycbxLTkt9Q9h-5Uuh7ybThj78h1742p4g4bHZ7nPsTM889VumW5NYVTTEucv-oV7XRav2/exec"; 
+export const BACKEND_URL: string = "https://script.google.com/macros/s/AKfycbzU9YNXlzwIc0E9o3Vrin33pdYkLvCdZNozTnY8RAXucEZdKUzD3351FqJkUUG1P9Q9/exec"; 
 // Example: "https://script.google.com/macros/s/AKfycbx.../exec"
 // ---------------------
 
@@ -36,6 +36,7 @@ export const CloudService = {
       fullName: typeof data.fullName === 'string' && data.fullName.trim() ? data.fullName.trim() : undefined,
       penName: typeof data.penName === 'string' && data.penName.trim() ? data.penName.trim() : undefined,
       email: typeof data.email === 'string' && data.email.trim() ? data.email.trim() : undefined,
+      sessionToken: typeof data.sessionToken === 'string' && data.sessionToken.trim() ? data.sessionToken.trim() : undefined,
     };
   },
 
@@ -82,6 +83,7 @@ export const CloudService = {
       fullName: resolvedFullName,
       penName: resolvedPenName,
       email: resolvedEmail,
+      sessionToken: typeof data.sessionToken === 'string' && data.sessionToken.trim() ? data.sessionToken.trim() : undefined,
     };
   },
 
@@ -91,6 +93,8 @@ export const CloudService = {
       method: 'POST',
       body: JSON.stringify({ 
         action: 'syncUp', 
+        username: user.username,
+        sessionToken: user.sessionToken || '',
         folderId: user.folderId, 
         project: project 
       })
@@ -105,6 +109,8 @@ export const CloudService = {
       method: 'POST',
       body: JSON.stringify({ 
         action: 'syncDown', 
+        username: user.username,
+        sessionToken: user.sessionToken || '',
         folderId: user.folderId 
       })
     });
@@ -112,6 +118,22 @@ export const CloudService = {
     if (data.status === 'error') throw new Error(data.message);
     
     return data.projects || [];
+  },
+
+  async deleteProject(user: User, projectId: string): Promise<void> {
+    const targetUrl = BACKEND_URL || user.backendUrl;
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'deleteProject',
+        username: user.username,
+        sessionToken: user.sessionToken || '',
+        folderId: user.folderId,
+        projectId,
+      })
+    });
+    const data = await response.json();
+    if (data.status === 'error') throw new Error(data.message);
   },
 
   async exportToDoc(
@@ -127,6 +149,8 @@ export const CloudService = {
       method: 'POST',
       body: JSON.stringify({
         action: 'exportDoc',
+        username: user.username,
+        sessionToken: user.sessionToken || '',
         folderId: user.folderId,
         title,
         description,

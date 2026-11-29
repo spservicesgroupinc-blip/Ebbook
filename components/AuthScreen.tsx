@@ -20,7 +20,7 @@ import {
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
-  onLogin: (user: User) => void;
+  onLogin: (user: User, options?: { isNewAccount?: boolean }) => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin }) => {
@@ -119,7 +119,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin }) => {
           email: email.trim() || undefined,
         });
       }
-      onLogin(user);
+      onLogin(user, { isNewAccount: !isLogin });
     } catch (err: any) {
       setError(err.message || 'Authentication failed');
     } finally {

@@ -160,6 +160,7 @@ export interface User {
   fullName?: string;
   penName?: string;
   email?: string;
+  sessionToken?: string;
 }
 
 export enum AppView {

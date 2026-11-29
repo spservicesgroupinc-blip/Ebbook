@@ -6,7 +6,7 @@ import { ProjectEditor } from './components/ProjectEditor';
 import { KidsProjectEditor } from './components/KidsProjectEditor';
 import { AuthScreen } from './components/AuthScreen';
 import { writeChapter } from './services/ai';
-import { StorageService } from './services/storage';
+import { StorageService, getUserStorageKey } from './services/storage';
 import { BACKEND_URL, CloudService, getUserDefaultAuthorName } from './services/cloud';
 import { createDefaultChildrensConfig } from './services/kidsPresets';
 import { Loader2 } from 'lucide-react';
@@ -27,6 +27,10 @@ const App: React.FC = () => {
 
   // Sync State
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  // Tracks which account's library is currently loaded in React state so
+  // local/cloud persistence can NEVER write one user's books into another user's store.
+  const loadedUserKeyRef = useRef<string | null>(null);
 
   // Model Selector Modal State
   const [isModelModalOpen, setIsModelModalOpen] = useState(false);
@@ -50,39 +54,91 @@ const App: React.FC = () => {
     );
   };
 
-  // Initial Load from Storage
+  const mergeProjectLists = (
+    localList: BookProject[],
+    cloudList: BookProject[]
+  ): BookProject[] => {
+    const merged = [...localList];
+    cloudList.forEach((cp) => {
+      const existingIdx = merged.findIndex((p) => p.id === cp.id);
+      if (existingIdx !== -1) {
+        if ((cp.lastModified || 0) > (merged[existingIdx].lastModified || 0)) {
+          merged[existingIdx] = cp;
+        }
+      } else {
+        merged.push(cp);
+      }
+    });
+    return merged;
+  };
+
+  // Initial Load from User-Scoped Storage (+ Cloud Hydration)
   useEffect(() => {
     const loadData = async () => {
       try {
         const savedUserRaw = localStorage.getItem('lore_user');
-        let parsedUser: User | undefined;
-        if (savedUserRaw) {
-          const restored = JSON.parse(savedUserRaw) as User;
-          parsedUser = BACKEND_URL ? { ...restored, backendUrl: BACKEND_URL } : restored;
-          if (BACKEND_URL && restored.backendUrl !== BACKEND_URL) {
-            localStorage.setItem('lore_user', JSON.stringify(parsedUser));
-          }
-          setUser(parsedUser);
-          const accountAuthor = getUserDefaultAuthorName(parsedUser);
-          if (accountAuthor) {
-            localStorage.setItem('lore_author_name', accountAuthor);
+        if (!savedUserRaw) {
+          loadedUserKeyRef.current = null;
+          setProjects([]);
+          setActiveProjectId(null);
+          setView(AppView.AUTH);
+          return;
+        }
+
+        const restored = JSON.parse(savedUserRaw) as User;
+        const parsedUser = BACKEND_URL
+          ? { ...restored, backendUrl: BACKEND_URL }
+          : restored;
+        if (BACKEND_URL && restored.backendUrl !== BACKEND_URL) {
+          localStorage.setItem('lore_user', JSON.stringify(parsedUser));
+        }
+
+        const userKey = getUserStorageKey(parsedUser);
+        if (!userKey) {
+          localStorage.removeItem('lore_user');
+          loadedUserKeyRef.current = null;
+          setUser(undefined);
+          setProjects([]);
+          setActiveProjectId(null);
+          setView(AppView.AUTH);
+          return;
+        }
+
+        setUser(parsedUser);
+        const accountAuthor = getUserDefaultAuthorName(parsedUser);
+        if (accountAuthor) {
+          localStorage.setItem('lore_author_name', accountAuthor);
+        }
+
+        const localProjects = await StorageService.getAllProjects(userKey);
+        const defaultAuthor = resolveDefaultAuthorName(parsedUser);
+        let hydratedProjects = backfillBlankAuthorNames(localProjects, defaultAuthor);
+
+        // If this user's new scoped local store is empty on reload, pull their own Drive folder
+        if (hydratedProjects.length === 0) {
+          try {
+            const cloudProjects = await CloudService.syncDown(parsedUser);
+            hydratedProjects = backfillBlankAuthorNames(cloudProjects, defaultAuthor);
+            await StorageService.saveAllProjects(userKey, hydratedProjects);
+          } catch (syncErr) {
+            console.warn('Initial cloud hydration skipped:', syncErr);
           }
         }
 
-        const loadedProjects = await StorageService.getAllProjects();
-        const defaultAuthor = resolveDefaultAuthorName(parsedUser);
-        setProjects(backfillBlankAuthorNames(loadedProjects, defaultAuthor));
-        
-        const lastActiveId = await StorageService.getActiveProjectId();
-        if (lastActiveId && loadedProjects.find(p => p.id === lastActiveId)) {
+        loadedUserKeyRef.current = userKey;
+        setProjects(hydratedProjects);
+
+        const lastActiveId = await StorageService.getActiveProjectId(userKey);
+        if (lastActiveId && hydratedProjects.find((p) => p.id === lastActiveId)) {
           setActiveProjectId(lastActiveId);
           setView(AppView.EDITOR);
           window.history.replaceState({ view: AppView.EDITOR, projectId: lastActiveId }, '');
-        } else if (savedUserRaw) {
-           setView(AppView.DASHBOARD);
+        } else {
+          setActiveProjectId(null);
+          setView(AppView.DASHBOARD);
         }
       } catch (e) {
-        console.error("Failed to load data", e);
+        console.error('Failed to load data', e);
       } finally {
         setIsLoaded(true);
       }
@@ -90,48 +146,52 @@ const App: React.FC = () => {
     loadData();
   }, []);
 
-  // Save changes to Local Storage
+  // Save changes to User-Scoped Local Storage (ONLY when state matches the loaded user)
   useEffect(() => {
-    if (!isLoaded) return; 
+    const currentUserKey = getUserStorageKey(user);
+    if (!isLoaded || isLoggingIn || !currentUserKey) return;
+    if (loadedUserKeyRef.current !== currentUserKey) return;
 
     const saveData = async () => {
       try {
-        await StorageService.saveAllProjects(projects);
-        await StorageService.saveActiveProjectId(activeProjectId);
+        if (loadedUserKeyRef.current !== currentUserKey) return;
+        await StorageService.saveAllProjects(currentUserKey, projects);
+        await StorageService.saveActiveProjectId(currentUserKey, activeProjectId);
       } catch (e: any) {
         if (e.name === 'QuotaExceededError') {
-           alert("⚠️ Disk Full! Your device storage is full.");
+          alert('⚠️ Disk Full! Your device storage is full.');
         } else {
-           console.error("Failed to save project", e);
+          console.error('Failed to save project', e);
         }
       }
     };
 
     const timeout = setTimeout(saveData, 500);
     return () => clearTimeout(timeout);
-  }, [projects, activeProjectId, isLoaded]);
+  }, [projects, activeProjectId, isLoaded, isLoggingIn, user]);
 
-  // Auto-save active project to Cloud (Debounced)
+  // Auto-save active project to Cloud (Debounced, strictly scoped to loaded user)
   useEffect(() => {
-    if (!user || !activeProjectId) return;
-    
-    const projectToSave = projects.find(p => p.id === activeProjectId);
+    const currentUserKey = getUserStorageKey(user);
+    if (!user || !currentUserKey || !activeProjectId || isLoggingIn) return;
+    if (loadedUserKeyRef.current !== currentUserKey) return;
+
+    const projectToSave = projects.find((p) => p.id === activeProjectId);
     if (!projectToSave) return;
 
-    // We debounce cloud saves to avoid overwhelming Apps Script (which is slow)
-    // 5 seconds after last change, we push to cloud
+    // 5 seconds after last change, push ONLY this user's active book to their Drive folder
     const timeout = setTimeout(async () => {
-        try {
-            // Quietly sync up
-            await CloudService.syncUp(user, projectToSave);
-            console.log(`Cloud auto-save complete for ${projectToSave.title}`);
-        } catch (e) {
-            console.error("Cloud auto-save failed", e);
-        }
-    }, 5000); 
+      if (loadedUserKeyRef.current !== currentUserKey) return;
+      try {
+        await CloudService.syncUp(user, projectToSave);
+        console.log(`Cloud auto-save complete for ${projectToSave.title}`);
+      } catch (e) {
+        console.error('Cloud auto-save failed', e);
+      }
+    }, 5000);
 
     return () => clearTimeout(timeout);
-  }, [projects, activeProjectId, user]);
+  }, [projects, activeProjectId, user, isLoggingIn]);
 
   // Handle Browser Back Button
   useEffect(() => {
@@ -542,6 +602,11 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
         setView(AppView.DASHBOARD);
         window.history.replaceState({ view: AppView.DASHBOARD }, '');
       }
+      if (user) {
+        CloudService.deleteProject(user, id).catch((err) =>
+          console.warn('Cloud delete skipped:', err)
+        );
+      }
     }
   };
 
@@ -557,76 +622,90 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
     window.history.pushState({ view: AppView.DASHBOARD }, '');
   };
 
-  const handleLogin = async (loggedInUser: User) => {
+  const handleLogin = async (
+    loggedInUser: User,
+    options?: { isNewAccount?: boolean }
+  ) => {
+    // Immediately detach any previous account's projects from React state BEFORE switching users
+    loadedUserKeyRef.current = null;
     setIsLoggingIn(true);
-    setUser(loggedInUser);
-    localStorage.setItem('lore_user', JSON.stringify(loggedInUser));
+    setProjects([]);
+    setActiveProjectId(null);
 
-    const accountAuthor = getUserDefaultAuthorName(loggedInUser);
+    const normalizedUser = BACKEND_URL
+      ? { ...loggedInUser, backendUrl: BACKEND_URL }
+      : loggedInUser;
+    const userKey = getUserStorageKey(normalizedUser);
+
+    setUser(normalizedUser);
+    localStorage.setItem('lore_user', JSON.stringify(normalizedUser));
+
+    const accountAuthor = getUserDefaultAuthorName(normalizedUser);
     if (accountAuthor) {
       localStorage.setItem('lore_author_name', accountAuthor);
+    } else {
+      localStorage.removeItem('lore_author_name');
     }
 
     try {
-        // Automatically sync down from cloud to get previous books
-        const cloudProjects = await CloudService.syncDown(loggedInUser);
-        
-        // Merge Strategy: Combine cloud and local. If ID exists in both, prefer the one with newer timestamp.
-        setProjects(prev => {
-            const merged = [...prev];
-            cloudProjects.forEach(cp => {
-                const existingIdx = merged.findIndex(p => p.id === cp.id);
-                if (existingIdx !== -1) {
-                    // Update if cloud version is newer
-                    if (cp.lastModified > merged[existingIdx].lastModified) {
-                        merged[existingIdx] = cp;
-                    }
-                } else {
-                    // Add new from cloud
-                    merged.push(cp);
-                }
-            });
-            const hydrated = backfillBlankAuthorNames(
-              merged,
-              accountAuthor || (localStorage.getItem('lore_author_name') || '')
-            );
-            // Persist merged state to local storage immediately
-            StorageService.saveAllProjects(hydrated);
-            return hydrated;
-        });
-
-    } catch(e) {
-        console.error("Auto-sync on login failed", e);
-        if (accountAuthor) {
-          setProjects(prev => backfillBlankAuthorNames(prev, accountAuthor));
+      if (options?.isNewAccount) {
+        // Brand-new account ALWAYS starts with a completely clean, empty library
+        if (userKey) {
+          await StorageService.saveAllProjects(userKey, []);
+          await StorageService.saveActiveProjectId(userKey, null);
+          loadedUserKeyRef.current = userKey;
         }
-        // We continue to dashboard even if sync fails, so user isn't stuck
+        setProjects([]);
+      } else {
+        // Returning account: load ONLY this account's own local store + this account's own Drive folder
+        const ownLocalProjects = userKey
+          ? await StorageService.getAllProjects(userKey)
+          : [];
+        let ownCloudProjects: BookProject[] = [];
+        try {
+          ownCloudProjects = await CloudService.syncDown(normalizedUser);
+        } catch (syncErr) {
+          console.error('Auto-sync on login failed', syncErr);
+        }
+
+        const mergedOwn = mergeProjectLists(ownLocalProjects, ownCloudProjects);
+        const hydrated = backfillBlankAuthorNames(
+          mergedOwn,
+          accountAuthor || (localStorage.getItem('lore_author_name') || '')
+        );
+
+        if (userKey) {
+          await StorageService.saveAllProjects(userKey, hydrated);
+          loadedUserKeyRef.current = userKey;
+        }
+        setProjects(hydrated);
+      }
     } finally {
-        setIsLoggingIn(false);
-        setView(AppView.DASHBOARD);
+      setIsLoggingIn(false);
+      setView(AppView.DASHBOARD);
+      window.history.replaceState({ view: AppView.DASHBOARD }, '');
     }
   };
 
   const handleLogout = () => {
+    // Detach persistence guard FIRST so clearing state never overwrites the signed-out user's IndexedDB
+    loadedUserKeyRef.current = null;
     setUser(undefined);
+    setProjects([]);
+    setActiveProjectId(null);
     localStorage.removeItem('lore_user');
     localStorage.removeItem('lore_author_name');
     setView(AppView.AUTH);
+    window.history.replaceState({ view: AppView.AUTH }, '');
   };
 
   const handleSyncProjects = (cloudProjects: BookProject[]) => {
-      const merged = [...projects];
-      cloudProjects.forEach(cp => {
-          const idx = merged.findIndex(p => p.id === cp.id);
-          if (idx !== -1) {
-              if (cp.lastModified > merged[idx].lastModified) {
-                  merged[idx] = cp;
-              }
-          } else {
-              merged.push(cp);
-          }
-      });
-      setProjects(backfillBlankAuthorNames(merged, resolveDefaultAuthorName(user)));
+    setProjects((prev) =>
+      backfillBlankAuthorNames(
+        mergeProjectLists(prev, cloudProjects),
+        resolveDefaultAuthorName(user)
+      )
+    );
   };
 
   const activeProject = projects.find(p => p.id === activeProjectId);
