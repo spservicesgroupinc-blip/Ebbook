@@ -35,6 +35,7 @@ import {
   getKdpReadinessSummary,
 } from '../services/kidsExport';
 import { Notification } from './Notification';
+import { CartoonMovieStudio } from './CartoonMovieStudio';
 import {
   BookOpen,
   CheckCircle2,
@@ -44,6 +45,7 @@ import {
   Download,
   FileDown,
   FileText,
+  Film,
   Image as ImageIcon,
   Loader2,
   Menu,
@@ -149,6 +151,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   const [showKdpGuides, setShowKdpGuides] = useState(false);
   const [showTypographyPanel, setShowTypographyPanel] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [showMovieStudio, setShowMovieStudio] = useState(false);
   const [bandPalettes, setBandPalettes] = useState<Record<string, ImageBandPalette>>({});
 
   // Batch & single art generation state
@@ -952,6 +955,18 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
         />
       )}
 
+      {showMovieStudio && (
+        <CartoonMovieStudio
+          project={{
+            ...project,
+            childrensConfig: config,
+            picturePages: pages,
+          }}
+          onClose={() => setShowMovieStudio(false)}
+          onVoiceChange={(nextVoice) => onUpdateProject({ audioVoice: nextVoice })}
+        />
+      )}
+
       {exportingKind && (
         <div className="fixed inset-0 z-[9999] bg-white/90 backdrop-blur-sm flex flex-col items-center justify-center px-6 text-center">
           <Loader2 size={44} className="animate-spin text-blue-600 mb-4" />
@@ -1022,6 +1037,31 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
 
               {/* Export Options Grid */}
               <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAudio();
+                    setShowExportModal(false);
+                    setShowMovieStudio(true);
+                  }}
+                  className="w-full text-left p-3.5 rounded-xl border border-slate-900/15 bg-slate-900 hover:bg-slate-800 text-white transition-all flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 rounded-lg bg-white/15 text-white">
+                      <Film size={18} />
+                    </div>
+                    <div>
+                      <div className="font-bold text-sm text-white">
+                        Animated Cartoon Movie
+                      </div>
+                      <div className="text-xs text-slate-300">
+                        Turn pages into a voiced, animated cartoon video with music &amp; read-along captions
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-bold text-blue-300 whitespace-nowrap">Video</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => handleExportKdpPdf(false)}
@@ -1388,8 +1428,23 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
 
               <button
                 type="button"
+                onClick={() => {
+                  stopAudio();
+                  setShowMovieStudio(true);
+                }}
+                disabled={pages.length === 0}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold shadow-xs transition-colors disabled:opacity-45 whitespace-nowrap shrink-0"
+                title="Turn this illustrated book into an animated cartoon video"
+              >
+                <Film size={14} className="text-blue-600" />
+                <span className="hidden sm:inline">Animate Video</span>
+                <span className="sm:hidden">Video</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowExportModal(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-bold shadow-xs transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-bold shadow-xs transition-colors whitespace-nowrap shrink-0"
               >
                 <Download size={14} />
                 <span>Export</span>

@@ -1,10 +1,11 @@
 
 import React, { useState, useRef, useEffect } from 'react';
-import { ChapterContent, BookOutline, User } from '../types';
-import { ChevronLeft, ChevronRight, Loader2, Download, PenLine, Save, Headphones, Play, Square, FileText, FileDown, Image as ImageIcon, Wand2, Menu, X, Palette, RefreshCw } from 'lucide-react';
+import { ChapterContent, BookOutline, BookProject, User } from '../types';
+import { ChevronLeft, ChevronRight, Loader2, Download, PenLine, Save, Headphones, Play, Square, FileText, FileDown, Film, Image as ImageIcon, Wand2, Menu, X, Palette, RefreshCw } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { generateSpeech, generateImage, refineChapterText } from '../services/ai';
 import { Notification } from './Notification';
+import { CartoonMovieStudio } from './CartoonMovieStudio';
 import { CloudService } from '../services/cloud';
 import {
   exportBookToPdf,
@@ -122,9 +123,10 @@ export const BookReader: React.FC<BookReaderProps> = ({
   const [isChapterImageGenerating, setIsChapterImageGenerating] = useState(false);
   const [notification, setNotification] = useState<{message: string, type: 'error' | 'success'} | null>(null);
   
-  // PDF & DOCX Export State
+  // PDF, DOCX & Animated Video State
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingDocx, setIsExportingDocx] = useState(false);
+  const [showMovieStudio, setShowMovieStudio] = useState(false);
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -320,6 +322,27 @@ export const BookReader: React.FC<BookReaderProps> = ({
         <Notification message={notification.message} type={notification.type} onClose={() => setNotification(null)} />
       )}
 
+      {showMovieStudio && (
+        <CartoonMovieStudio
+          project={
+            {
+              id: 'reader-video',
+              title: outline.title,
+              lastModified: Date.now(),
+              sources: [],
+              outline,
+              chapters,
+              currentStep: 2,
+              audioVoice: selectedVoice,
+              authorName,
+              bookType: 'standard',
+            } as BookProject
+          }
+          onClose={() => setShowMovieStudio(false)}
+          onVoiceChange={onVoiceChange}
+        />
+      )}
+
       {(isExportingPdf || isExportingDocx) && (
         <div className="fixed inset-0 z-[9999] bg-white/90 backdrop-blur-sm flex flex-col items-center justify-center px-6 text-center">
           <Loader2 size={48} className="animate-spin text-blue-600 mb-4" />
@@ -444,6 +467,18 @@ export const BookReader: React.FC<BookReaderProps> = ({
                 <div className="flex items-center gap-1.5 shrink-0">
                    {currentChapter && !currentChapter.isGenerating && (
                       <>
+                        <button 
+                            onClick={() => {
+                              stopAudio();
+                              setShowMovieStudio(true);
+                            }}
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                            title="Create Animated Short Video"
+                            aria-label="Create Animated Short Video"
+                        >
+                            <Film size={15} className="text-blue-600" />
+                            <span className="hidden sm:inline">Video</span>
+                        </button>
                         <button 
                             onClick={handleDownloadDocx}
                             disabled={isExportingDocx || isExportingPdf}
