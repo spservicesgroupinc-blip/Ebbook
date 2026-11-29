@@ -125,15 +125,68 @@ function isSafeExternalHttpsUrl(urlStr: string): boolean {
   }
 }
 
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const FAST_CHAT_FALLBACK_MODEL = "google/gemini-2.5-flash";
+const FAST_IMAGE_FALLBACK_MODEL = "google/gemini-3.1-flash-lite-image";
+
+function isTimeoutOrTransientError(error: any): boolean {
+  const status = Number(error?.status || 0);
+  const name = String(error?.name || "");
+  const msg = String(error?.message || "").toLowerCase();
+  if (name === "AbortError" || name === "TimeoutError") return true;
+  if (status === 408 || status === 429 || status === 502 || status === 503 || status === 504 || status === 524) {
+    return true;
+  }
+  return (
+    msg.includes("timed out") ||
+    msg.includes("timeout") ||
+    msg.includes("aborted") ||
+    msg.includes("fetch failed") ||
+    msg.includes("socket hang up") ||
+    msg.includes("econnreset")
+  );
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const safeTimeout = Math.max(3000, timeoutMs);
+  const timer = setTimeout(() => controller.abort(), safeTimeout);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      const timeoutErr = new Error(
+        `OpenRouter request timed out after ${Math.round(safeTimeout / 1000)}s.`
+      ) as Error & { status?: number };
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function openRouterPostJson(
   endpoint: string,
-  body: Record<string, any>
+  body: Record<string, any>,
+  timeoutMs = IS_SERVERLESS ? 44_000 : 95_000
 ) {
-  const response = await fetch(`${OPENROUTER_BASE_URL}${endpoint}`, {
-    method: "POST",
-    headers: getOpenRouterHeaders(true),
-    body: JSON.stringify(body),
-  });
+  const response = await fetchWithTimeout(
+    `${OPENROUTER_BASE_URL}${endpoint}`,
+    {
+      method: "POST",
+      headers: getOpenRouterHeaders(true),
+      body: JSON.stringify(body),
+    },
+    timeoutMs
+  );
 
   const data = await response.json().catch(() => ({}));
 
@@ -149,6 +202,278 @@ async function openRouterPostJson(
   }
 
   return data;
+}
+
+interface OpenRouterChatOptions {
+  fallbackModel?: string;
+  deadlineMs?: number;
+  firstTokenTimeoutMs?: number;
+  allowFallback?: boolean;
+  includeReasoningLow?: boolean;
+}
+
+async function executeStreamedChat(
+  body: Record<string, any>,
+  totalTimeoutMs: number,
+  firstTokenTimeoutMs: number
+) {
+  const controller = new AbortController();
+  let timedOutReason = "";
+  let receivedFirstContent = false;
+
+  const overallTimer = setTimeout(() => {
+    timedOutReason = `OpenRouter response exceeded ${Math.round(totalTimeoutMs / 1000)}s limit.`;
+    controller.abort();
+  }, Math.max(4000, totalTimeoutMs));
+
+  let firstTokenTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    if (!receivedFirstContent) {
+      timedOutReason = `Model stalled for ${Math.round(firstTokenTimeoutMs / 1000)}s before responding.`;
+      controller.abort();
+    }
+  }, Math.max(4000, Math.min(firstTokenTimeoutMs, totalTimeoutMs)));
+
+  const clearFirstTokenTimer = () => {
+    if (firstTokenTimer) {
+      clearTimeout(firstTokenTimer);
+      firstTokenTimer = null;
+    }
+  };
+
+  try {
+    const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
+      method: "POST",
+      headers: getOpenRouterHeaders(true),
+      body: JSON.stringify({
+        ...body,
+        stream: true,
+        usage: { include: true },
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      const upstreamMsg =
+        errData?.error?.metadata?.raw ||
+        errData?.error?.message ||
+        errData?.message ||
+        `OpenRouter request failed (${response.status})`;
+      const err = new Error(String(upstreamMsg)) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
+
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    // If OpenRouter/provider returns non-streamed JSON, handle it seamlessly
+    if (contentType.includes("application/json") || !response.body) {
+      clearFirstTokenTimer();
+      const jsonData = await response.json().catch(() => ({}));
+      return jsonData;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let fullContent = "";
+    let usage: any = null;
+    const annotations: any[] = [];
+    let streamError: string | null = null;
+
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(":")) return;
+      if (!line.startsWith("data:")) return;
+      const payloadStr = line.slice(5).trim();
+      if (!payloadStr || payloadStr === "[DONE]") return;
+
+      try {
+        const chunk = JSON.parse(payloadStr);
+        if (chunk?.error) {
+          streamError = String(
+            chunk.error?.metadata?.raw || chunk.error?.message || "OpenRouter stream error"
+          );
+          return;
+        }
+        if (chunk?.usage) {
+          usage = chunk.usage;
+        }
+        const choice = chunk?.choices?.[0];
+        const delta = choice?.delta || choice?.message;
+        if (delta) {
+          const piece = extractTextFromMessageContent(delta.content);
+          if (piece) {
+            if (!receivedFirstContent) {
+              receivedFirstContent = true;
+              clearFirstTokenTimer();
+            }
+            fullContent += piece;
+          } else if (delta.reasoning || delta.reasoning_content) {
+            // Reset first-token watchdog once model is actively generating, bounded by overallTimer
+            if (!receivedFirstContent) {
+              receivedFirstContent = true;
+              clearFirstTokenTimer();
+            }
+          }
+          if (Array.isArray(delta.annotations)) {
+            annotations.push(...delta.annotations);
+          }
+        }
+        if (Array.isArray(choice?.message?.annotations)) {
+          annotations.push(...choice.message.annotations);
+        }
+      } catch {
+        // Ignore partial/keepalive frames
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx = buffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx);
+        buffer = buffer.slice(newlineIdx + 1);
+        processLine(line);
+        newlineIdx = buffer.indexOf("\n");
+      }
+    }
+
+    if (buffer.trim()) {
+      processLine(buffer);
+    }
+
+    if (streamError && !fullContent) {
+      const err = new Error(streamError) as Error & { status?: number };
+      err.status = 502;
+      throw err;
+    }
+
+    return {
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: fullContent,
+            annotations,
+          },
+        },
+      ],
+      usage,
+    };
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      const timeoutErr = new Error(
+        timedOutReason || "OpenRouter request timed out."
+      ) as Error & { status?: number };
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(overallTimer);
+    clearFirstTokenTimer();
+  }
+}
+
+/**
+ * Executes an OpenRouter chat completion using SSE streaming, capped reasoning effort,
+ * throughput-sorted provider routing, graceful 400 parameter stripping, and automatic
+ * fast fallback before serverless timeout ceilings.
+ */
+async function openRouterChat(
+  body: Record<string, any>,
+  options: OpenRouterChatOptions = {}
+): Promise<{ data: any; usedModel: string }> {
+  const totalBudgetMs = IS_SERVERLESS ? 51_000 : 120_000;
+  const deadline = options.deadlineMs || Date.now() + totalBudgetMs;
+  const fallbackModel = options.fallbackModel || FAST_CHAT_FALLBACK_MODEL;
+  const allowFallback = options.allowFallback !== false;
+  const includeReasoningLow = options.includeReasoningLow !== false;
+
+  const basePayload: Record<string, any> = {
+    ...body,
+    provider: { sort: "throughput" },
+  };
+  if (includeReasoningLow && !basePayload.reasoning) {
+    basePayload.reasoning = { effort: "low", exclude: true };
+  }
+
+  const runWithParamFallback = async (
+    payload: Record<string, any>,
+    attemptTimeoutMs: number,
+    firstTokMs: number
+  ) => {
+    try {
+      return await executeStreamedChat(payload, attemptTimeoutMs, firstTokMs);
+    } catch (err: any) {
+      if (Number(err?.status || 0) === 400) {
+        const remaining = deadline - Date.now();
+        if (remaining < 5000) throw err;
+        // Strip optional tuning keys (reasoning, provider, strict response_format) and retry cleanly
+        const stripped: Record<string, any> = {
+          model: payload.model,
+          messages: payload.messages,
+        };
+        if (payload.plugins) stripped.plugins = payload.plugins;
+        if (payload.max_tokens) stripped.max_tokens = payload.max_tokens;
+        return await executeStreamedChat(
+          stripped,
+          Math.min(attemptTimeoutMs, remaining - 1500),
+          Math.min(firstTokMs, remaining - 2000)
+        );
+      }
+      throw err;
+    }
+  };
+
+  const remainingForPrimary = deadline - Date.now();
+  const canFallbackModel =
+    allowFallback &&
+    Boolean(fallbackModel) &&
+    String(body.model || "") !== fallbackModel;
+
+  // Reserve ~18s for fast fallback on Vercel when the chosen model isn't already the fast fallback
+  const primaryCapMs = canFallbackModel
+    ? Math.max(12_000, remainingForPrimary - (IS_SERVERLESS ? 17_000 : 25_000))
+    : Math.max(8_000, remainingForPrimary - 1500);
+  const firstTokenMs =
+    options.firstTokenTimeoutMs ||
+    (canFallbackModel
+      ? IS_SERVERLESS
+        ? 20_000
+        : 40_000
+      : IS_SERVERLESS
+        ? 35_000
+        : 60_000);
+
+  try {
+    const data = await runWithParamFallback(basePayload, primaryCapMs, firstTokenMs);
+    return { data, usedModel: String(body.model || "") };
+  } catch (primaryErr: any) {
+    const remaining = deadline - Date.now();
+    if (
+      canFallbackModel &&
+      remaining >= 10_000 &&
+      isTimeoutOrTransientError(primaryErr)
+    ) {
+      console.warn(
+        `Primary model ${body.model} failed/timed out (${primaryErr?.message}); falling back to ${fallbackModel} with ${Math.round(remaining / 1000)}s remaining.`
+      );
+      const fallbackPayload: Record<string, any> = {
+        ...basePayload,
+        model: fallbackModel,
+      };
+      const data = await runWithParamFallback(
+        fallbackPayload,
+        Math.max(8_000, remaining - 1500),
+        Math.max(7_000, remaining - 2500)
+      );
+      return { data, usedModel: fallbackModel };
+    }
+    throw primaryErr;
+  }
 }
 
 function formatApiError(error: any, defaultMessage: string) {
@@ -183,6 +508,14 @@ function formatApiError(error: any, defaultMessage: string) {
     return {
       status: 404,
       message: `Selected model is currently unavailable on OpenRouter. Try selecting another model preset. (${rawMessage})`,
+    };
+  }
+  if (rawStatus === 504 || rawStatus === 408 || error?.name === "AbortError") {
+    return {
+      status: 504,
+      message:
+        rawMessage ||
+        "The AI request timed out on OpenRouter. Please try again or switch to a faster model preset.",
     };
   }
 
@@ -470,7 +803,8 @@ Provide exactly 5 distinct, high-potential trends.`;
 
       const trendsSchemaPayload = {
         model: preset.id,
-        plugins: [{ id: "web", max_results: 5 }],
+        plugins: [{ id: "web", max_results: 3 }],
+        max_tokens: 2800,
         messages: [{ role: "user", content: promptText }],
         response_format: {
           type: "json_schema",
@@ -498,20 +832,9 @@ Provide exactly 5 distinct, high-potential trends.`;
         },
       };
 
-      let data: any;
-      try {
-        data = await openRouterPostJson("/chat/completions", trendsSchemaPayload);
-      } catch (schemaErr: any) {
-        if (Number(schemaErr?.status || 0) === 400) {
-          data = await openRouterPostJson("/chat/completions", {
-            model: preset.id,
-            plugins: [{ id: "web", max_results: 5 }],
-            messages: [{ role: "user", content: promptText }],
-          });
-        } else {
-          throw schemaErr;
-        }
-      }
+      const { data, usedModel } = await openRouterChat(trendsSchemaPayload, {
+        firstTokenTimeoutMs: IS_SERVERLESS ? 25_000 : 45_000,
+      });
 
       const message = data?.choices?.[0]?.message;
       const rawContent =
@@ -609,7 +932,7 @@ Provide exactly 5 distinct, high-potential trends.`;
         trends,
         content,
         sources,
-        usage: extractUsage(data, preset.id),
+        usage: extractUsage(data, usedModel),
       });
     } catch (error: any) {
       console.error("Trend research error:", error);
@@ -635,27 +958,30 @@ Provide exactly 5 distinct, high-potential trends.`;
       const preset = resolveAllowedModel("transcription", model);
       const { format } = mimeToAudioFormat(mimeType);
 
-      const data = await openRouterPostJson("/chat/completions", {
-        model: preset.id,
-        messages: [
-          {
-            role: "user",
-            content: [
-              {
-                type: "input_audio",
-                input_audio: {
-                  data: base64Audio,
-                  format,
+      const { data, usedModel } = await openRouterChat(
+        {
+          model: preset.id,
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "input_audio",
+                  input_audio: {
+                    data: base64Audio,
+                    format,
+                  },
                 },
-              },
-              {
-                type: "text",
-                text: "Transcribe the following audio precisely. Return only the transcript text.",
-              },
-            ],
-          },
-        ],
-      });
+                {
+                  type: "text",
+                  text: "Transcribe the following audio precisely. Return only the transcript text.",
+                },
+              ],
+            },
+          ],
+        },
+        { fallbackModel: "google/gemini-2.5-flash" }
+      );
 
       const text = extractTextFromMessageContent(
         data?.choices?.[0]?.message?.content
@@ -663,7 +989,7 @@ Provide exactly 5 distinct, high-potential trends.`;
 
       res.json({
         text: text.trim(),
-        usage: extractUsage(data, preset.id),
+        usage: extractUsage(data, usedModel),
       });
     } catch (error: any) {
       console.error("Transcription error:", error);
@@ -735,19 +1061,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
         },
       };
 
-      let data: any;
-      try {
-        data = await openRouterPostJson("/chat/completions", payload);
-      } catch (schemaErr: any) {
-        if (Number(schemaErr?.status || 0) === 400) {
-          data = await openRouterPostJson("/chat/completions", {
-            model: preset.id,
-            messages: [{ role: "user", content: contentParts }],
-          });
-        } else {
-          throw schemaErr;
-        }
-      }
+      const { data, usedModel } = await openRouterChat(payload);
 
       const rawText = extractTextFromMessageContent(
         data?.choices?.[0]?.message?.content
@@ -769,7 +1083,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
 
       res.json({
         characters,
-        usage: extractUsage(data, preset.id),
+        usage: extractUsage(data, usedModel),
       });
     } catch (error: any) {
       console.error("Character extraction error:", error);
@@ -854,19 +1168,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
         },
       };
 
-      let data: any;
-      try {
-        data = await openRouterPostJson("/chat/completions", payload);
-      } catch (schemaErr: any) {
-        if (Number(schemaErr?.status || 0) === 400) {
-          data = await openRouterPostJson("/chat/completions", {
-            model: preset.id,
-            messages: [{ role: "user", content: contentParts }],
-          });
-        } else {
-          throw schemaErr;
-        }
-      }
+      const { data, usedModel } = await openRouterChat(payload);
 
       const rawText = extractTextFromMessageContent(
         data?.choices?.[0]?.message?.content
@@ -886,7 +1188,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
           String(parsed?.suggestedName || "Storybook Friend").trim().slice(0, 120),
         subjectType,
         visualDescriptor: String(parsed?.visualDescriptor || "").trim(),
-        usage: extractUsage(data, preset.id),
+        usage: extractUsage(data, usedModel),
       });
     } catch (error: any) {
       console.error("Photo character analysis error:", error);
@@ -1006,7 +1308,7 @@ ${characterBibleText}
 
 STRICT RULES FOR EVERY PAGE:
 1. "storyText": Clean, joyful read-aloud story text formatted with line breaks where natural for reading aloud.
-2. "illustrationPrompt": Rich visual art brief describing exact character poses/expressions (repeating the exact locked visual descriptors of all present characters), setting, lighting, camera framing, color mood, and deliberate uncluttered negative space where text will sit. MUST end with: "No text, letters, words, logos, or watermarks inside the illustration."
+2. "illustrationPrompt": Concise, vivid 2-3 sentence visual art brief describing character poses/expressions (keeping locked visual details of present characters consistent), setting, lighting, framing, and open negative space for text. MUST end with: "No text, letters, words, logos, or watermarks inside the illustration."
 3. "characterIds": Array of matching IDs from the Character Bible above who appear in that scene (use [] if none from the list appear).
 4. "layout": ${isFacingDefault ? 'Use "facing-text-left-art-right" on every spread so the book lands cleanly on ' + targetPageCount + " interior pages." : 'Every single page MUST be illustrated with art: choose ONLY from "full-bleed-text-bottom", "full-bleed-text-top", or "framed-vignette" (NEVER use "facing-text-left-art-right") so every page has full artwork and the book lands cleanly on ' + targetPageCount + " pages."}
 
@@ -1085,19 +1387,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
           },
         };
 
-        let data: any;
-        try {
-          data = await openRouterPostJson("/chat/completions", storyboardPayload);
-        } catch (schemaErr: any) {
-          if (Number(schemaErr?.status || 0) === 400) {
-            data = await openRouterPostJson("/chat/completions", {
-              model: preset.id,
-              messages: [{ role: "user", content: contentParts }],
-            });
-          } else {
-            throw schemaErr;
-          }
-        }
+        const { data, usedModel } = await openRouterChat(storyboardPayload);
 
         const rawText = extractTextFromMessageContent(
           data?.choices?.[0]?.message?.content
@@ -1157,7 +1447,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
             ).trim(),
             pages,
           },
-          usage: extractUsage(data, preset.id),
+          usage: extractUsage(data, usedModel),
         });
         return;
       }
@@ -1235,19 +1525,7 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         },
       };
 
-      let data: any;
-      try {
-        data = await openRouterPostJson("/chat/completions", outlinePayload);
-      } catch (schemaErr: any) {
-        if (Number(schemaErr?.status || 0) === 400) {
-          data = await openRouterPostJson("/chat/completions", {
-            model: preset.id,
-            messages: [{ role: "user", content: contentParts }],
-          });
-        } else {
-          throw schemaErr;
-        }
-      }
+      const { data, usedModel } = await openRouterChat(outlinePayload);
 
       const rawText = extractTextFromMessageContent(
         data?.choices?.[0]?.message?.content
@@ -1263,7 +1541,7 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
 
       res.json({
         outline,
-        usage: extractUsage(data, preset.id),
+        usage: extractUsage(data, usedModel),
       });
     } catch (error: any) {
       console.error("Outline generation error:", error);
@@ -1308,7 +1586,10 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         finalPrompt = `Use the attached reference image(s) to preserve exact character faces, proportions, outfits, colors, and visual art style.\n\n${finalPrompt}`;
       }
 
+      const imageDeadline = Date.now() + (IS_SERVERLESS ? 52_000 : 110_000);
+
       const buildPayload = (
+        targetModelId: string,
         includeRefs: boolean,
         includeAspectRatio: boolean
       ) => {
@@ -1324,8 +1605,9 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
             : finalPrompt;
 
         const body: Record<string, any> = {
-          model: preset.id,
+          model: targetModelId,
           modalities: ["image", "text"],
+          provider: { sort: "throughput" },
           messages: [
             {
               role: "user",
@@ -1343,48 +1625,78 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         return body;
       };
 
-      let data: any;
-      let warning: string | undefined;
+      const callImageModel = async (targetModelId: string, timeoutMs: number) => {
+        try {
+          return await openRouterPostJson(
+            "/chat/completions",
+            buildPayload(targetModelId, safeRefs.length > 0, true),
+            timeoutMs
+          );
+        } catch (firstErr: any) {
+          const status = Number(firstErr?.status || 0);
+          const isParamRejection = status === 400 || status === 422;
+          const rem = imageDeadline - Date.now();
+          if (!isParamRejection || rem < 6000) throw firstErr;
 
-      try {
-        data = await openRouterPostJson(
-          "/chat/completions",
-          buildPayload(safeRefs.length > 0, true)
-        );
-      } catch (firstErr: any) {
-        const status = Number(firstErr?.status || 0);
-        const isParamRejection = status === 400 || status === 422;
-
-        if (isParamRejection && safeRefs.length > 0) {
-          warning =
-            "Model fell back to text-only character descriptors because reference images were not accepted by this preset.";
-          try {
-            data = await openRouterPostJson(
-              "/chat/completions",
-              buildPayload(false, true)
-            );
-          } catch (secondErr: any) {
-            const secondStatus = Number(secondErr?.status || 0);
-            if (secondStatus === 400 || secondStatus === 422) {
-              warning =
-                "Model fell back to default aspect ratio and text descriptors for this preset.";
-              data = await openRouterPostJson(
+          if (safeRefs.length > 0) {
+            warning =
+              "Model fell back to text-only character descriptors because reference images were not accepted by this preset.";
+            try {
+              return await openRouterPostJson(
                 "/chat/completions",
-                buildPayload(false, false)
+                buildPayload(targetModelId, false, true),
+                Math.min(timeoutMs, rem - 1500)
               );
-            } else {
+            } catch (secondErr: any) {
+              const secondStatus = Number(secondErr?.status || 0);
+              const rem2 = imageDeadline - Date.now();
+              if ((secondStatus === 400 || secondStatus === 422) && rem2 >= 6000) {
+                warning =
+                  "Model fell back to default aspect ratio and text descriptors for this preset.";
+                return await openRouterPostJson(
+                  "/chat/completions",
+                  buildPayload(targetModelId, false, false),
+                  Math.min(timeoutMs, rem2 - 1500)
+                );
+              }
               throw secondErr;
             }
           }
-        } else if (isParamRejection) {
-          warning =
-            "Model fell back to default aspect ratio for this preset.";
-          data = await openRouterPostJson(
+
+          warning = "Model fell back to default aspect ratio for this preset.";
+          return await openRouterPostJson(
             "/chat/completions",
-            buildPayload(false, false)
+            buildPayload(targetModelId, false, false),
+            Math.min(timeoutMs, rem - 1500)
           );
+        }
+      };
+
+      let data: any;
+      let warning: string | undefined;
+      let usedModelId = preset.id;
+      const canImageFallback = preset.id !== FAST_IMAGE_FALLBACK_MODEL;
+      const primaryImageTimeout = canImageFallback
+        ? IS_SERVERLESS
+          ? 34_000
+          : 70_000
+        : IS_SERVERLESS
+          ? 48_000
+          : 90_000;
+
+      try {
+        data = await callImageModel(preset.id, primaryImageTimeout);
+      } catch (imgErr: any) {
+        const rem = imageDeadline - Date.now();
+        if (canImageFallback && rem >= 12_000 && isTimeoutOrTransientError(imgErr)) {
+          console.warn(
+            `Image model ${preset.id} timed out/failed (${imgErr?.message}); falling back to ${FAST_IMAGE_FALLBACK_MODEL}.`
+          );
+          usedModelId = FAST_IMAGE_FALLBACK_MODEL;
+          warning = `Switched to fast image fallback (${FAST_IMAGE_FALLBACK_MODEL}) because ${preset.name} took too long.`;
+          data = await callImageModel(FAST_IMAGE_FALLBACK_MODEL, Math.max(10_000, rem - 1500));
         } else {
-          throw firstErr;
+          throw imgErr;
         }
       }
 
@@ -1428,7 +1740,11 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         mimeType = match[1];
         base64Image = match[2];
       } else if (isSafeExternalHttpsUrl(imageSourceUrl)) {
-        const imgResp = await fetch(imageSourceUrl, { redirect: "error" });
+        const imgResp = await fetchWithTimeout(
+          imageSourceUrl,
+          { redirect: "error" },
+          Math.max(8_000, imageDeadline - Date.now())
+        );
         if (!imgResp.ok) {
           throw new Error("Failed to download generated image asset.");
         }
@@ -1448,7 +1764,7 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         mimeType,
         warning,
         usage: {
-          model: preset.id,
+          model: usedModelId,
           inputCount: 1,
           outputCount: 0,
           cost:
@@ -1524,39 +1840,23 @@ ${
 
       const contentParts = buildMultimodalUserParts(contextIntro, sources, 5000);
 
-      const MAX_RETRIES = 3;
-      let lastError: any;
+      const chapterDeadline = Date.now() + (IS_SERVERLESS ? 52_000 : 120_000);
+      const { data, usedModel } = await openRouterChat(
+        {
+          model: preset.id,
+          messages: [{ role: "user", content: contentParts }],
+        },
+        { deadlineMs: chapterDeadline }
+      );
 
-      for (let i = 0; i < MAX_RETRIES; i++) {
-        try {
-          const data = await openRouterPostJson("/chat/completions", {
-            model: preset.id,
-            messages: [{ role: "user", content: contentParts }],
-          });
+      const content = extractTextFromMessageContent(
+        data?.choices?.[0]?.message?.content
+      );
 
-          const content = extractTextFromMessageContent(
-            data?.choices?.[0]?.message?.content
-          );
-
-          res.json({
-            content,
-            usage: extractUsage(data, preset.id),
-          });
-          return;
-        } catch (error: any) {
-          lastError = error;
-          if (isFatalHttpStatus(Number(error?.status || 0))) {
-            throw error;
-          }
-          console.warn(
-            `OpenRouter attempt ${i + 1} failed for chapter ${chapter.chapterNumber}:`,
-            error?.message
-          );
-          await delay(2000 * Math.pow(2, i));
-        }
-      }
-
-      throw lastError || new Error(`Failed to write ${chapterLabel}.`);
+      res.json({
+        content,
+        usage: extractUsage(data, usedModel),
+      });
     } catch (error: any) {
       console.error("Chapter writing error:", error);
       const formatted = formatApiError(error, "Failed to write chapter.");
@@ -1614,7 +1914,7 @@ ${currentContent}
 
 Return ONLY the rewritten text in Markdown format. Do not add conversational filler.`;
 
-      const data = await openRouterPostJson("/chat/completions", {
+      const { data, usedModel } = await openRouterChat({
         model: preset.id,
         messages: [
           {
@@ -1630,7 +1930,7 @@ Return ONLY the rewritten text in Markdown format. Do not add conversational fil
 
       res.json({
         content: content.trim(),
-        usage: extractUsage(data, preset.id),
+        usage: extractUsage(data, usedModel),
       });
     } catch (error: any) {
       console.error("Refine text error:", error);
@@ -1656,16 +1956,20 @@ Return ONLY the rewritten text in Markdown format. Do not add conversational fil
       const preset = resolveAllowedModel("tts", model);
       const safeVoice = normalizeVoice(voiceName);
 
-      const response = await fetch(`${OPENROUTER_BASE_URL}/audio/speech`, {
-        method: "POST",
-        headers: getOpenRouterHeaders(true),
-        body: JSON.stringify({
-          model: preset.id,
-          input: text.slice(0, 4096),
-          voice: safeVoice,
-          response_format: "wav",
-        }),
-      });
+      const response = await fetchWithTimeout(
+        `${OPENROUTER_BASE_URL}/audio/speech`,
+        {
+          method: "POST",
+          headers: getOpenRouterHeaders(true),
+          body: JSON.stringify({
+            model: preset.id,
+            input: text.slice(0, 4096),
+            voice: safeVoice,
+            response_format: "wav",
+          }),
+        },
+        IS_SERVERLESS ? 48_000 : 90_000
+      );
 
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
@@ -1741,23 +2045,48 @@ export function createApiApp(): express.Express {
   });
 
   app.use((req: Request, res: Response, next: NextFunction) => {
-    // If a serverless host already consumed the body stream and pre-parsed req.body,
-    // avoid hanging in body-parser while leaving live streams untouched for express.json().
-    if (req.readableEnded) {
-      const existingBody = (req as Request & { body?: unknown }).body;
-      if (typeof existingBody === "string" && existingBody.trim()) {
-        try {
-          req.body = JSON.parse(existingBody);
-        } catch {
-          res.status(400).json({ error: "Invalid JSON request body." });
-          return;
+    // On Vercel serverless (@vercel/node), req.body is already populated before Express runs.
+    // Checking req.body !== undefined FIRST guarantees body-parser never hangs waiting for
+    // stream 'end' events that Vercel already consumed.
+    const rawReq = req as Request & { body?: unknown; _body?: boolean };
+    if (rawReq.body !== undefined) {
+      if (Buffer.isBuffer(rawReq.body)) {
+        const text = rawReq.body.toString("utf8").trim();
+        if (text) {
+          try {
+            rawReq.body = JSON.parse(text);
+          } catch {
+            res.status(400).json({ error: "Invalid JSON request body." });
+            return;
+          }
+        } else {
+          rawReq.body = {};
+        }
+      } else if (typeof rawReq.body === "string") {
+        const text = rawReq.body.trim();
+        if (text) {
+          try {
+            rawReq.body = JSON.parse(text);
+          } catch {
+            res.status(400).json({ error: "Invalid JSON request body." });
+            return;
+          }
+        } else {
+          rawReq.body = {};
         }
       }
-      if (req.body !== undefined) {
-        next();
-        return;
-      }
+      rawReq._body = true;
+      next();
+      return;
     }
+
+    if (req.readableEnded) {
+      rawReq.body = {};
+      rawReq._body = true;
+      next();
+      return;
+    }
+
     jsonParser(req, res, next);
   });
 

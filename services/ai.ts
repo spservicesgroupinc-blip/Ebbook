@@ -53,12 +53,12 @@ interface UsagePayload {
 
 async function compactImageForUpload(
   input: string,
-  maxDimension = 896,
-  quality = 0.8
+  maxDimension = 768,
+  quality = 0.76
 ): Promise<string> {
   if (typeof input !== 'string' || !input.trim()) return input;
-  // Skip small images (< ~350KB base64) or non-browser environments
-  if (input.length < 480_000 || typeof document === 'undefined' || typeof Image === 'undefined') {
+  // Skip small images (< ~140KB base64) or non-browser environments
+  if (input.length < 185_000 || typeof document === 'undefined' || typeof Image === 'undefined') {
     return input;
   }
 
