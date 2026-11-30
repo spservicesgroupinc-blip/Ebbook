@@ -66,6 +66,40 @@ export interface ChildrensConfig {
   typography: ChildrensTypography;
 }
 
+export interface CharacterVisualDNA {
+  buildAndScale: string;
+  faceAndFeatures: string;
+  exactMarkings: string;
+  colors: string;
+  signatureDetails: string;
+  neverChangeRules: string;
+}
+
+export interface CharacterOutfit {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export type VaultCharacterStatus = 'draft' | 'locked';
+
+export interface VaultCharacter {
+  id: string;
+  name: string;
+  role: string;
+  seriesTag?: string;
+  lockedArtStyle: ChildrensArtStylePreset;
+  lockedArtStylePrompt?: string;
+  status: VaultCharacterStatus;
+  visualDNA: CharacterVisualDNA;
+  outfits: CharacterOutfit[];
+  turnaroundSheetUrl?: string; // Clean 3-view full-body model sheet (Front, 3/4, Back on plain white background, zero text)
+  previousTurnaroundSheetUrl?: string; // 1-step undo snapshot for "Tweak Sheet"
+  sourcePhotoData?: string; // Optional uploaded pet/person primary reference photo
+  sourcePhotos?: string[]; // Optional 1-3 uploaded photos used during character building
+  lastModified: number;
+}
+
 export interface CharacterBibleEntry {
   id: string;
   name: string;
@@ -73,6 +107,14 @@ export interface CharacterBibleEntry {
   visualDescriptor: string;
   referenceImageBase64?: string;
   sourcePhotoBase64?: string;
+  // Optional Character Vault snapshot fields (backward compatible with all existing books)
+  vaultCharacterId?: string;
+  seriesTag?: string;
+  lockedArtStyle?: ChildrensArtStylePreset;
+  visualDNA?: CharacterVisualDNA;
+  outfits?: CharacterOutfit[];
+  activeOutfitId?: string;
+  turnaroundSheetUrl?: string;
 }
 
 export type PicturePageLayout =
@@ -89,6 +131,8 @@ export interface PicturePage {
   characterIds: string[];
   layout: PicturePageLayout;
   imageBase64?: string;
+  previousImageBase64?: string; // 1-step "Revert" undo snapshot for "Fix Character"
+  outfitOverrides?: Record<string, string>; // characterId -> outfitId for per-page outfit override
   imageStatus?: 'idle' | 'generating' | 'done' | 'error';
   errorMessage?: string;
 }

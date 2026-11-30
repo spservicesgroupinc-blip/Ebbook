@@ -12,6 +12,7 @@ import {
   PICTURE_PAGE_LAYOUTS,
   toDataUri,
 } from '../services/kidsPresets';
+import { getCharacterSheetImage } from '../services/characterVault';
 import {
   ArrowDown,
   ArrowUp,
@@ -20,6 +21,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Shirt,
   Trash2,
   Users,
   Wand2,
@@ -80,7 +82,32 @@ export const KidsStoryboardBuilder: React.FC<KidsStoryboardBuilderProps> = ({
     const nextIds = exists
       ? page.characterIds.filter((id) => id !== charId)
       : [...page.characterIds, charId];
-    updatePage(page.id, { characterIds: nextIds });
+    const nextOverrides = { ...(page.outfitOverrides || {}) };
+    if (exists) {
+      delete nextOverrides[charId];
+    }
+    updatePage(page.id, {
+      characterIds: nextIds,
+      outfitOverrides:
+        Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+    });
+  };
+
+  const handlePageOutfitOverride = (
+    page: PicturePage,
+    charId: string,
+    outfitId: string
+  ) => {
+    const nextOverrides = { ...(page.outfitOverrides || {}) };
+    if (!outfitId) {
+      delete nextOverrides[charId];
+    } else {
+      nextOverrides[charId] = outfitId;
+    }
+    updatePage(page.id, {
+      outfitOverrides:
+        Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+    });
   };
 
   const hasFacingPages = pages.some(
@@ -421,37 +448,93 @@ export const KidsStoryboardBuilder: React.FC<KidsStoryboardBuilderProps> = ({
                 </div>
               </div>
 
-              {/* Character Assignment Chips */}
+              {/* Character Assignment Chips & Per-Page Outfit Overrides */}
               {characterBible.length > 0 && (
-                <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1 mr-1">
-                    <Users size={12} />
-                    Characters on Page:
-                  </span>
-                  {characterBible.map((char) => {
-                    const selected = page.characterIds.includes(char.id);
-                    return (
-                      <button
-                        key={char.id}
-                        type="button"
-                        onClick={() => toggleCharacterOnPage(page, char.id)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition-all ${
-                          selected
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-blue-300'
-                        }`}
-                      >
-                        {char.referenceImageBase64 && (
-                          <img
-                            src={toDataUri(char.referenceImageBase64)}
-                            alt=""
-                            className="w-4 h-4 rounded-full object-cover"
-                          />
-                        )}
-                        {char.name || 'Unnamed'}
-                      </button>
+                <div className="mt-3 pt-3 border-t border-slate-100 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1 mr-1">
+                      <Users size={12} />
+                      Characters on Page:
+                    </span>
+                    {characterBible.map((char) => {
+                      const selected = page.characterIds.includes(char.id);
+                      const sheet = getCharacterSheetImage(char);
+                      return (
+                        <button
+                          key={char.id}
+                          type="button"
+                          onClick={() => toggleCharacterOnPage(page, char.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition-all ${
+                            selected
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-blue-300'
+                          }`}
+                        >
+                          {sheet && (
+                            <img
+                              src={toDataUri(sheet)}
+                              alt=""
+                              referrerPolicy="no-referrer"
+                              className="w-4 h-4 rounded-full object-cover bg-white"
+                            />
+                          )}
+                          {char.name || 'Unnamed'}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {(() => {
+                    const charsWithOutfits = characterBible.filter(
+                      (c) =>
+                        page.characterIds.includes(c.id) &&
+                        Array.isArray(c.outfits) &&
+                        c.outfits.length > 1
                     );
-                  })}
+                    if (charsWithOutfits.length === 0) return null;
+                    return (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
+                        <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+                          <Shirt size={12} className="text-blue-600" />
+                          Page Outfit Override:
+                        </span>
+                        {charsWithOutfits.map((char) => {
+                          const outfits = char.outfits || [];
+                          const bookDefault =
+                            (char.activeOutfitId &&
+                              outfits.find((o) => o.id === char.activeOutfitId)) ||
+                            outfits[0];
+                          const currentOverride = page.outfitOverrides?.[char.id] || '';
+                          return (
+                            <label
+                              key={char.id}
+                              className="inline-flex items-center gap-1.5 text-xs text-slate-700"
+                            >
+                              <span className="font-semibold">
+                                {char.name || 'Character'}:
+                              </span>
+                              <select
+                                value={currentOverride}
+                                onChange={(e) =>
+                                  handlePageOutfitOverride(page, char.id, e.target.value)
+                                }
+                                className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-md text-xs font-medium text-slate-800 focus:bg-white focus:ring-2 focus:ring-blue-400 outline-none"
+                              >
+                                <option value="">
+                                  Book default ({bookDefault?.name || 'Everyday'})
+                                </option>
+                                {outfits.map((outfit) => (
+                                  <option key={outfit.id} value={outfit.id}>
+                                    {outfit.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

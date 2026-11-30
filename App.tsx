@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { BookProject, AppView, Source, SourceType, WritingStyle, ChapterContent, User, MarketTrendIdea } from './types';
+import { BookProject, AppView, Source, SourceType, WritingStyle, ChapterContent, User, MarketTrendIdea, VaultCharacter } from './types';
 import { Dashboard } from './components/Dashboard';
 import { ProjectEditor } from './components/ProjectEditor';
 import { KidsProjectEditor } from './components/KidsProjectEditor';
@@ -17,6 +17,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 const App: React.FC = () => {
   const [view, setView] = useState<AppView>(AppView.AUTH);
   const [projects, setProjects] = useState<BookProject[]>([]);
+  const [vaultCharacters, setVaultCharacters] = useState<VaultCharacter[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
   const [user, setUser] = useState<User | undefined>(undefined);
@@ -72,6 +73,24 @@ const App: React.FC = () => {
     return merged;
   };
 
+  const mergeCharacterLists = (
+    localList: VaultCharacter[],
+    cloudList: VaultCharacter[]
+  ): VaultCharacter[] => {
+    const merged = [...localList];
+    cloudList.forEach((cc) => {
+      const existingIdx = merged.findIndex((c) => c.id === cc.id);
+      if (existingIdx !== -1) {
+        if ((cc.lastModified || 0) > (merged[existingIdx].lastModified || 0)) {
+          merged[existingIdx] = cc;
+        }
+      } else {
+        merged.push(cc);
+      }
+    });
+    return merged;
+  };
+
   // Initial Load from User-Scoped Storage (+ Cloud Hydration)
   useEffect(() => {
     const loadData = async () => {
@@ -80,6 +99,7 @@ const App: React.FC = () => {
         if (!savedUserRaw) {
           loadedUserKeyRef.current = null;
           setProjects([]);
+          setVaultCharacters([]);
           setActiveProjectId(null);
           setView(AppView.AUTH);
           return;
@@ -99,6 +119,7 @@ const App: React.FC = () => {
           loadedUserKeyRef.current = null;
           setUser(undefined);
           setProjects([]);
+          setVaultCharacters([]);
           setActiveProjectId(null);
           setView(AppView.AUTH);
           return;
@@ -110,9 +131,13 @@ const App: React.FC = () => {
           localStorage.setItem('lore_author_name', accountAuthor);
         }
 
-        const localProjects = await StorageService.getAllProjects(userKey);
+        const [localProjects, localCharacters] = await Promise.all([
+          StorageService.getAllProjects(userKey),
+          StorageService.getAllCharacters(userKey),
+        ]);
         const defaultAuthor = resolveDefaultAuthorName(parsedUser);
         let hydratedProjects = backfillBlankAuthorNames(localProjects, defaultAuthor);
+        let hydratedCharacters = localCharacters;
 
         // If this user's new scoped local store is empty on reload, pull their own Drive folder
         if (hydratedProjects.length === 0) {
@@ -125,8 +150,21 @@ const App: React.FC = () => {
           }
         }
 
+        if (hydratedCharacters.length === 0) {
+          try {
+            const cloudCharacters = await CloudService.syncCharactersDown(parsedUser);
+            if (cloudCharacters.length > 0) {
+              hydratedCharacters = cloudCharacters;
+              await StorageService.saveAllCharacters(userKey, hydratedCharacters);
+            }
+          } catch (charSyncErr) {
+            console.warn('Initial character vault hydration skipped:', charSyncErr);
+          }
+        }
+
         loadedUserKeyRef.current = userKey;
         setProjects(hydratedProjects);
+        setVaultCharacters(hydratedCharacters);
 
         const lastActiveId = await StorageService.getActiveProjectId(userKey);
         if (lastActiveId && hydratedProjects.find((p) => p.id === lastActiveId)) {
@@ -159,7 +197,7 @@ const App: React.FC = () => {
         await StorageService.saveActiveProjectId(currentUserKey, activeProjectId);
       } catch (e: any) {
         if (e.name === 'QuotaExceededError') {
-          alert('⚠️ Disk Full! Your device storage is full.');
+          console.error('Device storage quota exceeded while saving projects.');
         } else {
           console.error('Failed to save project', e);
         }
@@ -169,6 +207,25 @@ const App: React.FC = () => {
     const timeout = setTimeout(saveData, 500);
     return () => clearTimeout(timeout);
   }, [projects, activeProjectId, isLoaded, isLoggingIn, user]);
+
+  // Save Character Vault changes to User-Scoped Local Storage (strictly isolated per author)
+  useEffect(() => {
+    const currentUserKey = getUserStorageKey(user);
+    if (!isLoaded || isLoggingIn || !currentUserKey) return;
+    if (loadedUserKeyRef.current !== currentUserKey) return;
+
+    const saveCharacters = async () => {
+      try {
+        if (loadedUserKeyRef.current !== currentUserKey) return;
+        await StorageService.saveAllCharacters(currentUserKey, vaultCharacters);
+      } catch (e) {
+        console.error('Failed to save Character Vault', e);
+      }
+    };
+
+    const timeout = setTimeout(saveCharacters, 400);
+    return () => clearTimeout(timeout);
+  }, [vaultCharacters, isLoaded, isLoggingIn, user]);
 
   // Auto-save active project to Cloud (Debounced, strictly scoped to loaded user)
   useEffect(() => {
@@ -516,9 +573,11 @@ ${priorBeats}
          isProcessing: false,
        };
 
-       // Carry over entire Character Bible (including referenceImageBase64 sheets) & visual/trim/typography config
+       // Carry over entire Character Bible (including turnaround sheets, Visual DNA & outfits) as independent snapshots
        const carriedCharacters = (originalProject.characterBible || []).map(c => ({
          ...c,
+         visualDNA: c.visualDNA ? { ...c.visualDNA } : undefined,
+         outfits: Array.isArray(c.outfits) ? c.outfits.map(o => ({ ...o })) : undefined,
        }));
        const carriedConfig = createDefaultChildrensConfig({
          ...originalProject.childrensConfig,
@@ -626,10 +685,11 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
     loggedInUser: User,
     options?: { isNewAccount?: boolean }
   ) => {
-    // Immediately detach any previous account's projects from React state BEFORE switching users
+    // Immediately detach any previous account's projects & characters from React state BEFORE switching users
     loadedUserKeyRef.current = null;
     setIsLoggingIn(true);
     setProjects([]);
+    setVaultCharacters([]);
     setActiveProjectId(null);
 
     const normalizedUser = BACKEND_URL
@@ -649,23 +709,36 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
 
     try {
       if (options?.isNewAccount) {
-        // Brand-new account ALWAYS starts with a completely clean, empty library
+        // Brand-new account ALWAYS starts with a completely clean, empty library & character vault
         if (userKey) {
           await StorageService.saveAllProjects(userKey, []);
+          await StorageService.saveAllCharacters(userKey, []);
           await StorageService.saveActiveProjectId(userKey, null);
           loadedUserKeyRef.current = userKey;
         }
         setProjects([]);
+        setVaultCharacters([]);
       } else {
         // Returning account: load ONLY this account's own local store + this account's own Drive folder
-        const ownLocalProjects = userKey
-          ? await StorageService.getAllProjects(userKey)
-          : [];
+        const [ownLocalProjects, ownLocalCharacters] = userKey
+          ? await Promise.all([
+              StorageService.getAllProjects(userKey),
+              StorageService.getAllCharacters(userKey),
+            ])
+          : [[], []];
+
         let ownCloudProjects: BookProject[] = [];
+        let ownCloudCharacters: VaultCharacter[] = [];
         try {
           ownCloudProjects = await CloudService.syncDown(normalizedUser);
         } catch (syncErr) {
           console.error('Auto-sync on login failed', syncErr);
+        }
+
+        try {
+          ownCloudCharacters = await CloudService.syncCharactersDown(normalizedUser);
+        } catch (charSyncErr) {
+          console.warn('Character vault cloud sync on login skipped:', charSyncErr);
         }
 
         const mergedOwn = mergeProjectLists(ownLocalProjects, ownCloudProjects);
@@ -673,12 +746,18 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
           mergedOwn,
           accountAuthor || (localStorage.getItem('lore_author_name') || '')
         );
+        const mergedCharacters = mergeCharacterLists(
+          ownLocalCharacters,
+          ownCloudCharacters
+        );
 
         if (userKey) {
           await StorageService.saveAllProjects(userKey, hydrated);
+          await StorageService.saveAllCharacters(userKey, mergedCharacters);
           loadedUserKeyRef.current = userKey;
         }
         setProjects(hydrated);
+        setVaultCharacters(mergedCharacters);
       }
     } finally {
       setIsLoggingIn(false);
@@ -692,6 +771,7 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
     loadedUserKeyRef.current = null;
     setUser(undefined);
     setProjects([]);
+    setVaultCharacters([]);
     setActiveProjectId(null);
     localStorage.removeItem('lore_user');
     localStorage.removeItem('lore_author_name');
@@ -706,6 +786,79 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
         resolveDefaultAuthorName(user)
       )
     );
+  };
+
+  const handleSyncCharacters = (cloudCharacters: VaultCharacter[]) => {
+    setVaultCharacters((prev) => mergeCharacterLists(prev, cloudCharacters));
+  };
+
+  const handleSaveVaultCharacter = (character: VaultCharacter) => {
+    const stamped: VaultCharacter = {
+      ...character,
+      lastModified: Date.now(),
+    };
+    setVaultCharacters((prev) => {
+      const exists = prev.some((c) => c.id === stamped.id);
+      if (exists) {
+        return prev.map((c) => (c.id === stamped.id ? stamped : c));
+      }
+      return [stamped, ...prev];
+    });
+    if (user) {
+      CloudService.syncCharacterUp(user, stamped).catch((err) =>
+        console.warn('Character cloud sync skipped:', err)
+      );
+    }
+  };
+
+  const handleDeleteVaultCharacter = (id: string) => {
+    const target = vaultCharacters.find((c) => c.id === id);
+    const label = target?.name ? `"${target.name}"` : 'this character';
+    if (
+      !window.confirm(
+        `Delete ${label} from your Character Vault? Books that already use this character keep their own saved snapshot and will not break.`
+      )
+    ) {
+      return;
+    }
+    setVaultCharacters((prev) => prev.filter((c) => c.id !== id));
+    if (user) {
+      CloudService.deleteCharacter(user, id).catch((err) =>
+        console.warn('Character cloud delete skipped:', err)
+      );
+    }
+  };
+
+  const handleDuplicateVaultCharacter = (character: VaultCharacter) => {
+    const copy: VaultCharacter = {
+      ...character,
+      id: crypto.randomUUID(),
+      name: `${character.name || 'Character'} (Copy)`,
+      status: 'draft',
+      visualDNA: { ...character.visualDNA },
+      outfits: (character.outfits || []).map((o) => ({
+        ...o,
+        id: crypto.randomUUID(),
+      })),
+      sourcePhotos: Array.isArray(character.sourcePhotos)
+        ? [...character.sourcePhotos]
+        : character.sourcePhotoData
+          ? [character.sourcePhotoData]
+          : [],
+      previousTurnaroundSheetUrl: undefined,
+      lastModified: Date.now(),
+    };
+    handleSaveVaultCharacter(copy);
+  };
+
+  const handleToggleLockVaultCharacter = (character: VaultCharacter) => {
+    const nextStatus = character.status === 'locked' ? 'draft' : 'locked';
+    if (nextStatus === 'locked' && !character.turnaroundSheetUrl) return;
+    handleSaveVaultCharacter({
+      ...character,
+      status: nextStatus,
+      lastModified: Date.now(),
+    });
   };
 
   const activeProject = projects.find(p => p.id === activeProjectId);
@@ -756,6 +909,8 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
               onBack={handleBackToDashboard}
               user={user}
               onOpenModels={() => setIsModelModalOpen(true)}
+              vaultCharacters={vaultCharacters}
+              onSaveVaultCharacter={handleSaveVaultCharacter}
             />
           ) : (
             <ProjectEditor 
@@ -771,6 +926,7 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
         ) : (
           <Dashboard 
             projects={projects} 
+            vaultCharacters={vaultCharacters}
             user={user}
             onCreateProject={handleCreateProject}
             onCreateChildrensProject={handleCreateChildrensProject}
@@ -780,6 +936,11 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
             onDeleteProject={handleDeleteProject}
             onCreateSequel={handleCreateSequel}
             onSyncProjects={handleSyncProjects}
+            onSyncCharacters={handleSyncCharacters}
+            onSaveVaultCharacter={handleSaveVaultCharacter}
+            onDeleteVaultCharacter={handleDeleteVaultCharacter}
+            onDuplicateVaultCharacter={handleDuplicateVaultCharacter}
+            onToggleLockVaultCharacter={handleToggleLockVaultCharacter}
             onLogout={handleLogout}
             onOpenModels={() => setIsModelModalOpen(true)}
             generatingProjectId={generatingProjectId}

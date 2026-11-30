@@ -1,9 +1,9 @@
 
-import { BookProject, SignupProfile, User } from "../types";
+import { BookProject, SignupProfile, User, VaultCharacter } from "../types";
 
 // --- CONFIGURATION ---
 // PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL INSIDE THE QUOTES BELOW:
-export const BACKEND_URL: string = "https://script.google.com/macros/s/AKfycbzU9YNXlzwIc0E9o3Vrin33pdYkLvCdZNozTnY8RAXucEZdKUzD3351FqJkUUG1P9Q9/exec"; 
+export const BACKEND_URL: string = "https://script.google.com/macros/s/AKfycbzBzxdAPrubu69XQP1BVt_ZTClIi9DTSry1MqRhkOKIiBE7-3PYBQfeibnlF5GvOZ9N/exec"; 
 // Example: "https://script.google.com/macros/s/AKfycbx.../exec"
 // ---------------------
 
@@ -134,6 +134,70 @@ export const CloudService = {
     });
     const data = await response.json();
     if (data.status === 'error') throw new Error(data.message);
+  },
+
+  async syncCharacterUp(user: User, character: VaultCharacter): Promise<void> {
+    const targetUrl = BACKEND_URL || user.backendUrl;
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'saveCharacter',
+        username: user.username,
+        sessionToken: user.sessionToken || '',
+        folderId: user.folderId,
+        character,
+      })
+    });
+    const data = await response.json();
+    if (data.status === 'error') {
+      if (String(data.message || '').toLowerCase().includes('invalid action')) {
+        console.warn('Apps Script deployment does not yet include saveCharacter; keeping local copy.');
+        return;
+      }
+      throw new Error(data.message);
+    }
+  },
+
+  async syncCharactersDown(user: User): Promise<VaultCharacter[]> {
+    const targetUrl = BACKEND_URL || user.backendUrl;
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'loadCharacters',
+        username: user.username,
+        sessionToken: user.sessionToken || '',
+        folderId: user.folderId,
+      })
+    });
+    const data = await response.json();
+    if (data.status === 'error') {
+      if (String(data.message || '').toLowerCase().includes('invalid action')) {
+        return [];
+      }
+      throw new Error(data.message);
+    }
+    return Array.isArray(data.characters) ? data.characters : [];
+  },
+
+  async deleteCharacter(user: User, characterId: string): Promise<void> {
+    const targetUrl = BACKEND_URL || user.backendUrl;
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'deleteCharacter',
+        username: user.username,
+        sessionToken: user.sessionToken || '',
+        folderId: user.folderId,
+        characterId,
+      })
+    });
+    const data = await response.json();
+    if (data.status === 'error') {
+      if (String(data.message || '').toLowerCase().includes('invalid action')) {
+        return;
+      }
+      throw new Error(data.message);
+    }
   },
 
   async exportToDoc(

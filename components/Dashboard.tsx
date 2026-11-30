@@ -1,6 +1,6 @@
 
 import React, { useRef, useState } from 'react';
-import { BookProject, MarketTrendIdea, User } from '../types';
+import { BookProject, MarketTrendIdea, User, VaultCharacter } from '../types';
 import {
   Plus,
   Clock,
@@ -33,9 +33,12 @@ import { exportKidsBookToDocx } from '../services/kidsExport';
 import { getTrimSpec } from '../services/kidsPresets';
 import ReactMarkdown from 'react-markdown';
 import { PWAInstallButton } from './PWAInstallButton';
+import { CharacterVaultView } from './CharacterVaultView';
+import { CharacterBuilderModal } from './CharacterBuilderModal';
 
 interface DashboardProps {
   projects: BookProject[];
+  vaultCharacters?: VaultCharacter[];
   user?: User;
   onCreateProject: () => void;
   onCreateChildrensProject: () => void;
@@ -45,15 +48,21 @@ interface DashboardProps {
   onDeleteProject: (id: string, e: React.MouseEvent) => void;
   onCreateSequel?: (project: BookProject) => void;
   onSyncProjects?: (projects: BookProject[]) => void;
+  onSyncCharacters?: (characters: VaultCharacter[]) => void;
+  onSaveVaultCharacter?: (character: VaultCharacter) => void;
+  onDeleteVaultCharacter?: (id: string) => void;
+  onDuplicateVaultCharacter?: (character: VaultCharacter) => void;
+  onToggleLockVaultCharacter?: (character: VaultCharacter) => void;
   onLogout?: () => void;
   onOpenModels?: () => void;
   generatingProjectId?: string | null;
 }
 
-type LibraryFilter = 'all' | 'standard' | 'childrens';
+type LibraryFilter = 'all' | 'standard' | 'childrens' | 'characters';
 
 export const Dashboard: React.FC<DashboardProps> = ({
   projects,
+  vaultCharacters = [],
   user,
   onCreateProject,
   onCreateChildrensProject,
@@ -63,11 +72,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onDeleteProject,
   onCreateSequel,
   onSyncProjects,
+  onSyncCharacters,
+  onSaveVaultCharacter,
+  onDeleteVaultCharacter,
+  onDuplicateVaultCharacter,
+  onToggleLockVaultCharacter,
   onLogout,
   onOpenModels,
   generatingProjectId,
 }) => {
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
+  const [isCharacterBuilderOpen, setIsCharacterBuilderOpen] = useState(false);
+  const [editingCharacter, setEditingCharacter] = useState<VaultCharacter | null>(null);
   const [showTrends, setShowTrends] = useState(false);
   const [trendCategory, setTrendCategory] = useState<'standard' | 'childrens'>('standard');
   const [isResearching, setIsResearching] = useState(false);
@@ -179,18 +195,62 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const handleCloudSync = async () => {
     if (!user || !onSyncProjects) return;
     setIsSyncing(true);
+    setImportFeedback(null);
     try {
       for (const p of projects) {
         await CloudService.syncUp(user, p);
       }
       const cloudProjects = await CloudService.syncDown(user);
       onSyncProjects(cloudProjects);
-      alert(`Sync Complete! ${cloudProjects.length} projects synced.`);
+
+      for (const c of vaultCharacters) {
+        await CloudService.syncCharacterUp(user, c);
+      }
+      const cloudCharacters = await CloudService.syncCharactersDown(user);
+      if (onSyncCharacters && cloudCharacters.length > 0) {
+        onSyncCharacters(cloudCharacters);
+      }
+
+      const charSummary =
+        cloudCharacters.length > 0 || vaultCharacters.length > 0
+          ? ` and ${Math.max(cloudCharacters.length, vaultCharacters.length)} character${
+              Math.max(cloudCharacters.length, vaultCharacters.length) === 1 ? '' : 's'
+            }`
+          : '';
+      setImportFeedback({
+        type: 'success',
+        message: `Cloud sync complete: ${cloudProjects.length} project${
+          cloudProjects.length === 1 ? '' : 's'
+        }${charSummary} synced.`,
+      });
     } catch (e: any) {
-      alert('Sync Failed: ' + e.message);
+      setImportFeedback({
+        type: 'error',
+        message: 'Sync failed: ' + (e?.message || 'Unable to reach Drive backend.'),
+      });
     } finally {
       setIsSyncing(false);
     }
+  };
+
+  const handleOpenNewCharacter = () => {
+    setEditingCharacter(null);
+    setIsCharacterBuilderOpen(true);
+  };
+
+  const handleOpenEditCharacter = (character: VaultCharacter) => {
+    setEditingCharacter(character);
+    setIsCharacterBuilderOpen(true);
+  };
+
+  const handleSaveBuiltCharacter = (character: VaultCharacter) => {
+    onSaveVaultCharacter?.(character);
+    setIsCharacterBuilderOpen(false);
+    setEditingCharacter(null);
+    setImportFeedback({
+      type: 'success',
+      message: `Saved "${character.name}" (${character.status === 'locked' ? 'Locked' : 'Draft'}) to your Character Vault.`,
+    });
   };
 
   const handleResearch = async (overrideCategory?: 'standard' | 'childrens') => {
@@ -323,21 +383,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 sm:mb-8">
           <div className="flex items-baseline gap-3">
             <h2 className="text-xl sm:text-2xl font-serif font-bold text-slate-900">
-              My Library
+              {libraryFilter === 'characters' ? 'Character Vault' : 'My Library'}
             </h2>
-            <span className="text-xs sm:text-sm text-slate-500 font-medium">
-              {filteredProjects.length}{' '}
-              {filteredProjects.length === 1 ? 'Project' : 'Projects'}
+            <span className="text-xs sm:text-sm text-slate-500 font-medium tabular-nums">
+              {libraryFilter === 'characters'
+                ? `${vaultCharacters.length} ${vaultCharacters.length === 1 ? 'Character' : 'Characters'}`
+                : `${filteredProjects.length} ${filteredProjects.length === 1 ? 'Project' : 'Projects'}`}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Library Filter Pills */}
-            <div className="inline-flex items-center bg-white border border-slate-200 rounded-xl p-1 shadow-xs">
+            {/* Library Tabs */}
+            <div className="inline-flex flex-wrap items-center bg-white border border-slate-200 rounded-xl p-1 shadow-xs">
               <button
                 type="button"
                 onClick={() => setLibraryFilter('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                   libraryFilter === 'all'
                     ? 'bg-blue-950 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -348,7 +409,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setLibraryFilter('standard')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                   libraryFilter === 'standard'
                     ? 'bg-blue-950 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -359,7 +420,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setLibraryFilter('childrens')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                   libraryFilter === 'childrens'
                     ? 'bg-amber-500 text-slate-950 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -368,9 +429,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <Palette size={12} />
                 Children&apos;s Books ({kidsCount})
               </button>
+              <button
+                type="button"
+                onClick={() => setLibraryFilter('characters')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                  libraryFilter === 'characters'
+                    ? 'bg-blue-950 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Users size={12} />
+                Characters ({vaultCharacters.length})
+              </button>
             </div>
 
-            {onImportProject && (
+            {onImportProject && libraryFilter !== 'characters' && (
               <>
                 <button
                   type="button"
@@ -406,14 +479,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
               type="button"
               onClick={() => setImportFeedback(null)}
               className="p-1 opacity-70 hover:opacity-100 rounded"
-              aria-label="Dismiss import notice"
+              aria-label="Dismiss notice"
             >
               <X size={14} />
             </button>
           </div>
         )}
 
-        {filteredProjects.length === 0 ? (
+        {libraryFilter === 'characters' ? (
+          <CharacterVaultView
+            characters={vaultCharacters}
+            onCreateNew={handleOpenNewCharacter}
+            onEdit={handleOpenEditCharacter}
+            onDuplicate={(char) => onDuplicateVaultCharacter?.(char)}
+            onToggleLock={(char) => onToggleLockVaultCharacter?.(char)}
+            onDelete={(id) => onDeleteVaultCharacter?.(id)}
+          />
+        ) : filteredProjects.length === 0 ? (
           <div className="text-center py-16 sm:py-24 px-4 bg-white rounded-xl border-2 border-dashed border-slate-200 shadow-sm">
             <div className="w-16 h-16 sm:w-20 sm:h-20 bg-blue-50 rounded-full flex items-center justify-center mx-auto mb-5 sm:mb-6 text-blue-500">
               {libraryFilter === 'childrens' ? (
@@ -913,6 +995,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Character Vault Builder Modal */}
+      {isCharacterBuilderOpen && (
+        <CharacterBuilderModal
+          initialCharacter={editingCharacter}
+          onSave={handleSaveBuiltCharacter}
+          onClose={() => {
+            setIsCharacterBuilderOpen(false);
+            setEditingCharacter(null);
+          }}
+        />
       )}
     </div>
   );

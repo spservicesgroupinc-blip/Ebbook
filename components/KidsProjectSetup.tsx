@@ -1,9 +1,10 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BookProject,
   CharacterBibleEntry,
   ChildrensArtStylePreset,
   ChildrensConfig,
+  VaultCharacter,
 } from '../types';
 import { SourceInput } from './SourceInput';
 import {
@@ -19,22 +20,34 @@ import {
   toDataUri,
 } from '../services/kidsPresets';
 import {
+  buildVisualDescriptorFromDNA,
+  getCharacterSheetImage,
+  hasStructuredDNA,
+  promoteBookCharacterToVault,
+  snapshotVaultCharacterToBook,
+} from '../services/characterVault';
+import {
   describeCharacterFromPhoto,
   extractCharactersFromNotes,
   generateImageWithMeta,
 } from '../services/ai';
 import {
   ArrowRight,
+  BookmarkPlus,
   BookOpen,
   Camera,
+  Check,
   Feather,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Palette,
   Plus,
   Ruler,
+  Shirt,
   Sparkles,
   Trash2,
+  Unlock,
   User as UserIcon,
   Users,
   Wand2,
@@ -45,6 +58,8 @@ interface KidsProjectSetupProps {
   project: BookProject;
   config: ChildrensConfig;
   characterBible: CharacterBibleEntry[];
+  vaultCharacters?: VaultCharacter[];
+  onSaveVaultCharacter?: (character: VaultCharacter) => void;
   onUpdateProject: (updates: Partial<BookProject>) => void;
   onUpdateConfig: (updates: Partial<ChildrensConfig>) => void;
   onUpdateCharacterBible: (characters: CharacterBibleEntry[]) => void;
@@ -68,6 +83,8 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
   project,
   config,
   characterBible,
+  vaultCharacters = [],
+  onSaveVaultCharacter,
   onUpdateProject,
   onUpdateConfig,
   onUpdateCharacterBible,
@@ -82,10 +99,21 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
   const [isExtractingChars, setIsExtractingChars] = useState(false);
   const [generatingSheetId, setGeneratingSheetId] = useState<string | null>(null);
   const [sheetStatusLabel, setSheetStatusLabel] = useState<string>('Drawing...');
+  const [showVaultPicker, setShowVaultPicker] = useState(false);
+  const [pickerOutfitMap, setPickerOutfitMap] = useState<Record<string, string>>({});
+  const [savedToVaultNoticeId, setSavedToVaultNoticeId] = useState<string | null>(null);
   const uploadInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const newPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const characterBibleRef = useRef<CharacterBibleEntry[]>(characterBible);
   characterBibleRef.current = characterBible;
+
+  const sortedVaultCharacters = useMemo(() => {
+    return [...vaultCharacters].sort((a, b) => {
+      if (a.status === 'locked' && b.status !== 'locked') return -1;
+      if (a.status !== 'locked' && b.status === 'locked') return 1;
+      return (b.lastModified || 0) - (a.lastModified || 0);
+    });
+  }, [vaultCharacters]);
 
   const trimSpec = getTrimSpec(config.trimSize);
   const storySlots = Math.max(2, config.targetPageCount - 4);
@@ -122,6 +150,56 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
 
   const handleDeleteCharacter = (id: string) => {
     commitCharacterBible(characterBibleRef.current.filter((c) => c.id !== id));
+  };
+
+  const handleAddFromVault = (vaultChar: VaultCharacter) => {
+    const selectedOutfitId =
+      pickerOutfitMap[vaultChar.id] || vaultChar.outfits?.[0]?.id;
+    const snapshot = snapshotVaultCharacterToBook(vaultChar, selectedOutfitId);
+    commitCharacterBible([...characterBibleRef.current, snapshot]);
+  };
+
+  const handleSaveBookCharacterToVault = (char: CharacterBibleEntry) => {
+    if (!onSaveVaultCharacter) return;
+    if (!char.name.trim()) {
+      onError('Please enter a character name before saving to your Character Vault.');
+      return;
+    }
+    const promoted = promoteBookCharacterToVault(
+      char,
+      config.artStylePreset,
+      config.artStylePrompt
+    );
+    onSaveVaultCharacter(promoted);
+    handleUpdateCharacter(char.id, {
+      vaultCharacterId: promoted.id,
+      lockedArtStyle: promoted.lockedArtStyle,
+      visualDNA: promoted.visualDNA,
+      outfits: promoted.outfits,
+      activeOutfitId: promoted.outfits[0]?.id,
+      turnaroundSheetUrl: promoted.turnaroundSheetUrl,
+    });
+    setSavedToVaultNoticeId(char.id);
+    setTimeout(() => {
+      setSavedToVaultNoticeId((prev) => (prev === char.id ? null : prev));
+    }, 3000);
+  };
+
+  const handleBookOutfitChange = (
+    char: CharacterBibleEntry,
+    nextOutfitId: string
+  ) => {
+    const chosenOutfit = (char.outfits || []).find((o) => o.id === nextOutfitId);
+    const updates: Partial<CharacterBibleEntry> = {
+      activeOutfitId: nextOutfitId,
+    };
+    if (hasStructuredDNA(char.visualDNA)) {
+      updates.visualDescriptor = buildVisualDescriptorFromDNA(
+        char.visualDNA,
+        chosenOutfit
+      );
+    }
+    handleUpdateCharacter(char.id, updates);
   };
 
   const handleAutoExtractCharacters = async () => {
@@ -654,9 +732,19 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setShowVaultPicker(true)}
+              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white shadow-xs transition-colors whitespace-nowrap"
+              title="Import a saved character from your Character Vault"
+            >
+              <Users size={14} />
+              Add from Character Vault
+              {vaultCharacters.length > 0 ? ` (${vaultCharacters.length})` : ''}
+            </button>
+            <button
+              type="button"
               onClick={() => newPhotoInputRef.current?.click()}
               disabled={generatingSheetId !== null}
-              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white shadow-xs transition-colors disabled:opacity-50"
+              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
               title="Upload a photo of a dog, pet, or person to turn them into a cartoon character"
             >
               <Camera size={14} />
@@ -673,7 +761,7 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
               type="button"
               onClick={handleAutoExtractCharacters}
               disabled={isExtractingChars || project.sources.length === 0}
-              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-colors disabled:opacity-50"
+              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-colors disabled:opacity-50 whitespace-nowrap"
             >
               {isExtractingChars ? (
                 <Loader2 size={14} className="animate-spin" />
@@ -687,7 +775,7 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
             <button
               type="button"
               onClick={handleAddCharacter}
-              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap"
             >
               <Plus size={14} />
               Add Character
@@ -700,13 +788,23 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
             <Users size={28} className="mx-auto text-slate-300" />
             <div>
               <p className="text-sm font-semibold text-slate-700">
-                Turn a real photo into a cartoon character, or add characters below
+                Pull locked characters from your Vault, turn a real photo into a cartoon, or add below
               </p>
               <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                Upload a photo of your dog, pet, child, or loved one—Lore analyzes their likeness and illustrates a matching cartoon character for every page.
+                Characters added from your Character Vault carry their 3-view turnaround sheet, Visual DNA, and outfits as an independent snapshot for this book.
               </p>
             </div>
             <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+              {vaultCharacters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowVaultPicker(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-950 hover:bg-blue-900 text-white text-xs font-bold shadow-sm transition-colors"
+                >
+                  <Users size={15} />
+                  Add from Character Vault ({vaultCharacters.length})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => newPhotoInputRef.current?.click()}
@@ -722,6 +820,12 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
           <div className="space-y-4">
             {characterBible.map((char) => {
               const isGenSheet = generatingSheetId === char.id;
+              const sheetImg = getCharacterSheetImage(char);
+              const isTurnaroundSheet = Boolean(char.turnaroundSheetUrl);
+              const isLinkedToVault = Boolean(char.vaultCharacterId);
+              const outfits = Array.isArray(char.outfits) ? char.outfits : [];
+              const activeOutfitId = char.activeOutfitId || outfits[0]?.id || '';
+
               return (
                 <div
                   key={char.id}
@@ -730,22 +834,26 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
                   {/* Reference Sheet Preview / Photo-to-Cartoon Actions */}
                   <div className="w-full md:w-48 shrink-0 flex flex-col items-center gap-2">
                     <div className="w-40 h-40 md:w-48 md:h-48 rounded-xl bg-white border border-slate-200 overflow-hidden flex items-center justify-center relative shadow-xs">
-                      {char.referenceImageBase64 ? (
+                      {sheetImg ? (
                         <>
                           <img
-                            src={toDataUri(char.referenceImageBase64)}
+                            src={toDataUri(sheetImg)}
                             alt={char.name || 'Cartoon character'}
-                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                            className={`w-full h-full ${
+                              isTurnaroundSheet ? 'object-contain bg-white' : 'object-cover'
+                            }`}
                           />
                           <button
                             type="button"
                             onClick={() =>
                               handleUpdateCharacter(char.id, {
                                 referenceImageBase64: undefined,
+                                turnaroundSheetUrl: undefined,
                               })
                             }
                             className="absolute top-1.5 right-1.5 p-1 bg-white/90 hover:bg-red-50 text-slate-500 hover:text-red-600 rounded-md shadow-xs"
-                            title="Remove cartoon image"
+                            title="Remove character sheet"
                           >
                             <Trash2 size={12} />
                           </button>
@@ -813,9 +921,7 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
                         }
                       >
                         <Wand2 size={12} />
-                        {char.referenceImageBase64
-                          ? 'Regen Cartoon'
-                          : 'Draw Cartoon'}
+                        {sheetImg ? 'Regen Sheet' : 'Draw Cartoon'}
                       </button>
                       <button
                         type="button"
@@ -886,6 +992,70 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
                       </button>
                     </div>
 
+                    {/* Vault Status / 1-Click Save to Vault & Book Outfit Selector */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
+                        {isLinkedToVault ? (
+                          <>
+                            <span className="font-semibold text-emerald-700 flex items-center gap-1">
+                              <Lock size={11} />
+                              Vault Snapshot
+                            </span>
+                            {char.seriesTag && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-slate-700 font-medium">
+                                  {char.seriesTag}
+                                </span>
+                              </>
+                            )}
+                            {savedToVaultNoticeId === char.id && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-emerald-700 font-semibold flex items-center gap-1">
+                                  <Check size={12} /> Saved to Character Vault
+                                </span>
+                              </>
+                            )}
+                          </>
+                        ) : (
+                          onSaveVaultCharacter && (
+                            <button
+                              type="button"
+                              onClick={() => handleSaveBookCharacterToVault(char)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-blue-300 hover:text-blue-700 text-slate-700 text-[11px] font-semibold transition-colors whitespace-nowrap"
+                              title="Save this book-only character to your account-wide Character Vault for reuse in future books"
+                            >
+                              <BookmarkPlus size={12} />
+                              Save to Vault
+                            </button>
+                          )
+                        )}
+                      </div>
+
+                      {outfits.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <Shirt size={13} className="text-blue-600 shrink-0" />
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            Book Outfit:
+                          </span>
+                          <select
+                            value={activeOutfitId}
+                            onChange={(e) =>
+                              handleBookOutfitChange(char, e.target.value)
+                            }
+                            className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-blue-400 outline-none"
+                          >
+                            {outfits.map((outfit) => (
+                              <option key={outfit.id} value={outfit.id}>
+                                {outfit.name || 'Outfit'}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+
                     <div>
                       <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
                         Locked Visual Descriptor (Species/Age, Hair/Fur, Exact Clothing, Colors, Accessories)
@@ -909,6 +1079,202 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
           </div>
         )}
       </div>
+
+      {/* Character Vault Picker Modal */}
+      {showVaultPicker && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+          <div className="bg-white w-full max-w-4xl max-h-[90dvh] rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+            <div className="bg-blue-950 text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="font-serif font-bold text-lg">
+                  Add from Character Vault
+                </h3>
+                <p className="text-xs text-blue-200 mt-0.5">
+                  Choose an outfit for this book. Lore saves an independent snapshot inside this book so future Vault edits never break older stories.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVaultPicker(false)}
+                className="p-2 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg"
+                aria-label="Close character vault picker"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 bg-slate-50">
+              {sortedVaultCharacters.length === 0 ? (
+                <div className="text-center py-12 px-4 bg-white rounded-xl border border-dashed border-slate-300">
+                  <Users size={28} className="mx-auto text-slate-300 mb-3" />
+                  <p className="text-sm font-semibold text-slate-800">
+                    No saved characters in your Vault yet
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                    Open the &ldquo;Characters&rdquo; tab in your Library Dashboard to build and lock reusable characters with 3-view turnaround sheets, or click &ldquo;Save to Vault&rdquo; on any character in this book.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {sortedVaultCharacters.map((vChar) => {
+                    const alreadyInBook = characterBible.some(
+                      (c) => c.vaultCharacterId === vChar.id
+                    );
+                    const outfits = vChar.outfits || [];
+                    const selectedOutfitId =
+                      pickerOutfitMap[vChar.id] || outfits[0]?.id || '';
+                    const isLocked = vChar.status === 'locked';
+                    const styleMismatch =
+                      vChar.lockedArtStyle &&
+                      vChar.lockedArtStyle !== config.artStylePreset;
+                    const styleLabel =
+                      CHILDRENS_ART_STYLE_PRESETS.find(
+                        (p) => p.id === vChar.lockedArtStyle
+                      )?.label || vChar.lockedArtStyle;
+
+                    return (
+                      <div
+                        key={vChar.id}
+                        className="bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col"
+                      >
+                        <div className="aspect-[16/9] bg-white border-b border-slate-100 flex items-center justify-center overflow-hidden">
+                          {vChar.turnaroundSheetUrl ? (
+                            <img
+                              src={toDataUri(vChar.turnaroundSheetUrl)}
+                              alt={`${vChar.name} turnaround sheet`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-contain bg-white"
+                            />
+                          ) : (
+                            <div className="text-center text-slate-400 p-4">
+                              <ImageIcon size={24} className="mx-auto mb-1 opacity-50" />
+                              <span className="text-xs">No turnaround sheet</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="p-4 flex-1 flex flex-col space-y-3">
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <h4 className="font-serif font-bold text-base text-slate-900">
+                                {vChar.name || 'Untitled Character'}
+                              </h4>
+                              <span
+                                className={`text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
+                                  isLocked ? 'text-emerald-700' : 'text-slate-500'
+                                }`}
+                              >
+                                {isLocked ? <Lock size={11} /> : <Unlock size={11} />}
+                                {isLocked ? 'Locked' : 'Draft'}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500 mt-0.5">
+                              <span>{vChar.role || 'Character'}</span>
+                              {vChar.seriesTag && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-slate-700 font-medium">
+                                    {vChar.seriesTag}
+                                  </span>
+                                </>
+                              )}
+                              <span aria-hidden="true">·</span>
+                              <span>{styleLabel}</span>
+                            </div>
+                          </div>
+
+                          {styleMismatch && (
+                            <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                              <span>
+                                Sheet style is {styleLabel}.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateConfig({
+                                    artStylePreset: vChar.lockedArtStyle,
+                                    artStylePrompt:
+                                      vChar.lockedArtStylePrompt ||
+                                      getArtStyleDefaultPrompt(vChar.lockedArtStyle),
+                                  })
+                                }
+                                className="font-bold text-amber-900 underline hover:text-amber-700 whitespace-nowrap"
+                              >
+                                Match Book Style
+                              </button>
+                            </div>
+                          )}
+
+                          {outfits.length > 0 && (
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                Outfit for this book
+                              </label>
+                              <select
+                                value={selectedOutfitId}
+                                onChange={(e) =>
+                                  setPickerOutfitMap((prev) => ({
+                                    ...prev,
+                                    [vChar.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:ring-2 focus:ring-blue-400 outline-none"
+                              >
+                                {outfits.map((outfit) => (
+                                  <option key={outfit.id} value={outfit.id}>
+                                    {outfit.name}
+                                    {outfit.description
+                                      ? ` — ${outfit.description.slice(0, 48)}`
+                                      : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+
+                          <div className="pt-1 mt-auto flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleAddFromVault(vChar)}
+                              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                                alreadyInBook
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-blue-600 hover:bg-blue-500 text-white'
+                              }`}
+                            >
+                              {alreadyInBook ? (
+                                <>
+                                  <Check size={13} />
+                                  Added (Add Again)
+                                </>
+                              ) : (
+                                <>
+                                  <Plus size={13} />
+                                  Add to Book
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 bg-white border-t border-slate-200 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowVaultPicker(false)}
+                className="px-4 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-bold"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Special Instructions & Storyboard Layout Preference */}
       <div className="bg-amber-50 border border-amber-200/80 rounded-2xl p-5 sm:p-6 space-y-4">

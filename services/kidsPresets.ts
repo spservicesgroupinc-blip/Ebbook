@@ -366,21 +366,90 @@ export function composePageIllustrationPrompt(
   page: PicturePage,
   config: ChildrensConfig,
   characterBible: CharacterBibleEntry[],
-  tweakInstruction?: string
+  tweakInstruction?: string,
+  referenceLabels?: string[],
+  charRefIndexMap?: Map<string, number>
 ): string {
   const assignedCharacters = characterBible.filter((c) =>
     page.characterIds.includes(c.id)
   );
 
+  const refMapBlock =
+    Array.isArray(referenceLabels) && referenceLabels.length > 0
+      ? `ORDERED REFERENCE IMAGE MAP (FOLLOW STRICTLY BY INDEX):\n${referenceLabels.join('\n')}`
+      : '';
+
+  const formatCharBlock = (c: CharacterBibleEntry): string => {
+    const refIdx = charRefIndexMap?.get(c.id);
+    const outfits = Array.isArray(c.outfits) ? c.outfits : [];
+    const overrideId = page.outfitOverrides?.[c.id];
+    const activeOutfit =
+      (overrideId && outfits.find((o) => o.id === overrideId)) ||
+      (c.activeOutfitId && outfits.find((o) => o.id === c.activeOutfitId)) ||
+      outfits[0];
+
+    const titleLine = refIdx
+      ? `- ${c.name} (${c.role || 'Character'}) [STRICT MATCH to Reference ${refIdx}]:`
+      : `- ${c.name} (${c.role || 'Character'}):`;
+
+    const dna = c.visualDNA;
+    const hasDna = Boolean(
+      dna &&
+        (dna.buildAndScale?.trim() ||
+          dna.faceAndFeatures?.trim() ||
+          dna.exactMarkings?.trim() ||
+          dna.colors?.trim() ||
+          dna.signatureDetails?.trim() ||
+          dna.neverChangeRules?.trim())
+    );
+
+    if (hasDna && dna) {
+      const lines = [titleLine];
+      if (dna.buildAndScale?.trim()) lines.push(`  • Build & Scale: ${dna.buildAndScale.trim()}`);
+      if (dna.faceAndFeatures?.trim()) lines.push(`  • Face & Features: ${dna.faceAndFeatures.trim()}`);
+      if (dna.exactMarkings?.trim()) lines.push(`  • Exact Markings (Left/Right): ${dna.exactMarkings.trim()}`);
+      if (dna.colors?.trim()) lines.push(`  • Exact Colors: ${dna.colors.trim()}`);
+      if (dna.signatureDetails?.trim()) lines.push(`  • Signature Details: ${dna.signatureDetails.trim()}`);
+      if (activeOutfit && (activeOutfit.name?.trim() || activeOutfit.description?.trim())) {
+        lines.push(
+          `  • Active Outfit for This Page (${activeOutfit.name.trim() || 'Outfit'}): ${activeOutfit.description.trim() || activeOutfit.name.trim()}`
+        );
+      }
+      if (dna.neverChangeRules?.trim()) {
+        lines.push(`  • NEVER CHANGE RULES: ${dna.neverChangeRules.trim()}`);
+      }
+      return lines.join('\n');
+    }
+
+    const lines = [`${titleLine} ${c.visualDescriptor}`];
+    if (activeOutfit && (activeOutfit.name?.trim() || activeOutfit.description?.trim())) {
+      lines.push(
+        `  • Active Outfit for This Page (${activeOutfit.name.trim() || 'Outfit'}): ${activeOutfit.description.trim() || activeOutfit.name.trim()}`
+      );
+    }
+    return lines.join('\n');
+  };
+
   const characterLines =
     assignedCharacters.length > 0
-      ? `LOCKED CHARACTER APPEARANCES (stay 100% visually faithful to these descriptions and any attached reference images):\n${assignedCharacters
-          .map(
-            (c) =>
-              `- ${c.name} (${c.role}): ${c.visualDescriptor}`
-          )
+      ? `LOCKED CHARACTER VISUAL DNA & OUTFITS (stay 100% visually faithful to the mapped turnaround sheet reference(s) and rules below):\n${assignedCharacters
+          .map(formatCharBlock)
           .join('\n')}`
       : 'Keep characters and world visually consistent with the storybook art style.';
+
+  const relativeScaleBlock =
+    assignedCharacters.length >= 2
+      ? `RELATIVE SIZE & PROPORTIONS (2+ characters share this scene — preserve accurate relative heights and body scale between them):\n${assignedCharacters
+          .map(
+            (c) =>
+              `- ${c.name}: ${
+                c.visualDNA?.buildAndScale?.trim() ||
+                c.visualDescriptor.slice(0, 140) ||
+                c.role
+              }`
+          )
+          .join('\n')}`
+      : '';
 
   const negativeSpaceHint =
     page.layout === 'full-bleed-text-bottom'
@@ -392,20 +461,22 @@ export function composePageIllustrationPrompt(
           : 'Compose as a lush full-bleed right-hand storybook illustration filling the entire frame edge-to-edge.';
 
   const parts = [
-    `FULL-COLOR CHILDREN'S PICTURE BOOK ILLUSTRATION (Ages ${config.ageGroup}).`,
+    `SINGLE CONTINUOUS FULL-COLOR CHILDREN'S PICTURE BOOK SCENE ILLUSTRATION (Ages ${config.ageGroup}).`,
+    refMapBlock,
     `LOCKED GLOBAL ART STYLE: ${config.artStylePrompt}`,
     characterLines,
+    relativeScaleBlock,
     `SCENE DESCRIPTION: ${page.illustrationPrompt}`,
     `STORY MOMENT CONTEXT (do NOT write these words in the art): "${page.storyText}"`,
     `COMPOSITION & FRAMING: ${negativeSpaceHint} Keep important character faces and focal action comfortably away from the extreme outer edges so nothing is trimmed in print.`,
-  ];
+  ].filter(Boolean);
 
   if (tweakInstruction && tweakInstruction.trim()) {
     parts.push(`USER ADJUSTMENT REQUEST: ${tweakInstruction.trim()}`);
   }
 
   parts.push(
-    'STRICT RULE: Vibrant full-color illustration only. Do NOT include any text, letters, words, speech bubbles, book borders, page numbers, logos, or watermarks anywhere inside the artwork.'
+    'STRICT ANTI-ARTIFACT & NO-TEXT RULES: Render ONE unified storybook scene only. NEVER draw a split-screen panel, multi-view grid, character turnaround sheet, standing front/side/back pose lineup, comic panels, white studio backdrop, or book borders. Include ZERO text, ZERO letters, ZERO words, ZERO speech bubbles, ZERO page numbers, ZERO logos, and ZERO watermarks anywhere inside the artwork.'
   );
 
   return parts.join('\n\n');
@@ -416,13 +487,70 @@ export function composeChildrensCoverPrompt(
   synopsis: string,
   authorName: string,
   config: ChildrensConfig,
-  characterBible: CharacterBibleEntry[]
+  characterBible: CharacterBibleEntry[],
+  referenceLabels?: string[],
+  charRefIndexMap?: Map<string, number>
 ): string {
-  const mainChars = characterBible.slice(0, 3);
+  const mainChars = characterBible.slice(0, 4);
+
+  const refMapBlock =
+    Array.isArray(referenceLabels) && referenceLabels.length > 0
+      ? `ORDERED REFERENCE IMAGE MAP (FOLLOW STRICTLY BY INDEX):\n${referenceLabels.join('\n')}`
+      : '';
+
   const charBlock =
     mainChars.length > 0
-      ? `FEATURED CHARACTERS (stay faithful to their exact appearance and reference images):\n${mainChars
-          .map((c) => `- ${c.name} (${c.role}): ${c.visualDescriptor}`)
+      ? `FEATURED CHARACTERS (stay 100% visually faithful to their mapped turnaround sheet reference(s), Visual DNA, never-change rules, and active outfits):\n${mainChars
+          .map((c) => {
+            const refIdx = charRefIndexMap?.get(c.id);
+            const outfits = Array.isArray(c.outfits) ? c.outfits : [];
+            const activeOutfit =
+              (c.activeOutfitId && outfits.find((o) => o.id === c.activeOutfitId)) ||
+              outfits[0];
+            const prefix = refIdx
+              ? `- ${c.name} (${c.role}) [STRICT MATCH to Reference ${refIdx}]:`
+              : `- ${c.name} (${c.role}):`;
+            const dna = c.visualDNA;
+            const hasDna = Boolean(
+              dna &&
+                (dna.buildAndScale?.trim() ||
+                  dna.faceAndFeatures?.trim() ||
+                  dna.exactMarkings?.trim() ||
+                  dna.colors?.trim() ||
+                  dna.signatureDetails?.trim() ||
+                  dna.neverChangeRules?.trim())
+            );
+            if (hasDna && dna) {
+              const lines = [prefix];
+              if (dna.buildAndScale?.trim()) lines.push(`  • Build & Scale: ${dna.buildAndScale.trim()}`);
+              if (dna.faceAndFeatures?.trim()) lines.push(`  • Face & Features: ${dna.faceAndFeatures.trim()}`);
+              if (dna.exactMarkings?.trim()) lines.push(`  • Exact Markings: ${dna.exactMarkings.trim()}`);
+              if (dna.colors?.trim()) lines.push(`  • Colors: ${dna.colors.trim()}`);
+              if (dna.signatureDetails?.trim()) lines.push(`  • Signature Details: ${dna.signatureDetails.trim()}`);
+              if (activeOutfit && (activeOutfit.name?.trim() || activeOutfit.description?.trim())) {
+                lines.push(
+                  `  • Book Outfit (${activeOutfit.name.trim() || 'Outfit'}): ${activeOutfit.description.trim() || activeOutfit.name.trim()}`
+                );
+              }
+              if (dna.neverChangeRules?.trim()) lines.push(`  • NEVER CHANGE: ${dna.neverChangeRules.trim()}`);
+              return lines.join('\n');
+            }
+            return `${prefix} ${c.visualDescriptor}`;
+          })
+          .join('\n')}`
+      : '';
+
+  const relativeScaleBlock =
+    mainChars.length >= 2
+      ? `RELATIVE SIZE & PROPORTIONS (keep character heights and body scale accurately proportioned to each other):\n${mainChars
+          .map(
+            (c) =>
+              `- ${c.name}: ${
+                c.visualDNA?.buildAndScale?.trim() ||
+                c.visualDescriptor.slice(0, 140) ||
+                c.role
+              }`
+          )
           .join('\n')}`
       : '';
 
@@ -433,12 +561,14 @@ export function composeChildrensCoverPrompt(
 
   return [
     `Create a flat 2D print-ready FRONT COVER for a children's picture book (Ages ${config.ageGroup}) titled "${title}".`,
+    refMapBlock,
     `Synopsis: ${synopsis}`,
     `LOCKED ART STYLE: ${config.artStylePrompt}`,
     charBlock,
+    relativeScaleBlock,
     `Typography: Display the book title "${title}" prominently and legibly in warm, playful storybook display lettering in the upper third of the cover, spelled with 100% accuracy.`,
     authorDirective,
-    'IMPORTANT: Flat, rectangular 2D front cover artwork only, extending edge-to-edge for print bleed. Do NOT render a 3D book mockup, spine, pages, table, or background surface.',
+    'IMPORTANT: Single cohesive storybook cover scene extending edge-to-edge for print bleed. NEVER render a split-screen grid, turnaround model-sheet poses, 3D book mockup, spine, pages, table, or background surface.',
   ]
     .filter(Boolean)
     .join('\n\n');

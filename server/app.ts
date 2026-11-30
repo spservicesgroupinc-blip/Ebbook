@@ -12,6 +12,9 @@ const ALLOWED_IMAGE_MODES = new Set([
   "sketch",
   "childrens-illustration",
   "character-sheet",
+  "turnaround-sheet",
+  "tweak-sheet",
+  "fix-character",
 ]);
 const ALLOWED_VOICES = new Set([
   "Kore",
@@ -631,7 +634,7 @@ function buildMultimodalUserParts(
   return contentParts;
 }
 
-function sanitizeReferenceImages(raw: unknown): string[] {
+function sanitizeReferenceImages(raw: unknown, maxCount = 6): string[] {
   if (!Array.isArray(raw)) return [];
   const valid: string[] = [];
   for (const item of raw) {
@@ -648,9 +651,17 @@ function sanitizeReferenceImages(raw: unknown): string[] {
           : "image/jpeg";
       valid.push(`data:${mime};base64,${trimmed}`);
     }
-    if (valid.length >= 4) break;
+    if (valid.length >= maxCount) break;
   }
   return valid;
+}
+
+function sanitizeReferenceLabels(raw: unknown, maxCount = 6): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .slice(0, maxCount)
+    .map((label) => label.trim().slice(0, 220));
 }
 
 function createAiRouter() {
@@ -1200,6 +1211,188 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
     }
   });
 
+  // 2d. Build Structured Character Visual DNA from Text Description and/or 1-3 Real Photos
+  router.post("/character-dna", async (req: Request, res: Response) => {
+    try {
+      const {
+        description = "",
+        photos = [],
+        name = "",
+        role = "",
+        artStylePrompt = "",
+        model,
+      } = (req.body || {}) as {
+        description?: string;
+        photos?: string[];
+        name?: string;
+        role?: string;
+        artStylePrompt?: string;
+        model?: string;
+      };
+
+      const safeDesc = typeof description === "string" ? description.trim().slice(0, 3000) : "";
+      const safePhotos = sanitizeReferenceImages(photos, 3);
+
+      if (!safeDesc && safePhotos.length === 0) {
+        res.status(400).json({
+          error: "Please enter a character description or upload 1 to 3 reference photos.",
+        });
+        return;
+      }
+
+      const preset = resolveAllowedModel("writing", model);
+      const safeName = typeof name === "string" ? name.trim().slice(0, 120) : "";
+      const safeRole = typeof role === "string" ? role.trim().slice(0, 120) : "";
+      const safeArtStyle =
+        typeof artStylePrompt === "string" ? artStylePrompt.trim().slice(0, 1000) : "";
+
+      const promptText = `You are a lead children's picture book character designer building a strict, reusable Character Visual DNA sheet so an illustrator can draw this EXACT character identically across an entire multi-book series.
+
+${safeName ? `Character Name: ${safeName}` : "Suggest a warm, memorable children's book character name."}
+${safeRole ? `Character Role: ${safeRole}` : "Suggest a fitting role (e.g., Main Character, Best Friend, Beloved Pet)."}
+${safeDesc ? `Author's Text Notes:\n${safeDesc}` : ""}
+${safePhotos.length > 0 ? `Attached Reference Photos: ${safePhotos.length} real photo(s) of the subject. Study every detail closely across all attached photo(s).` : ""}
+${safeArtStyle ? `Target Locked Art Style: ${safeArtStyle}` : ""}
+
+CRITICAL CONTINUITY INSTRUCTIONS:
+1. "buildAndScale": Specify exact species/breed or child/adult age, approximate height/size category (e.g., "small stocky 16-inch corgi puppy" or "petite 5-year-old girl, 3.5 heads tall"), body build, posture, and proportions so relative size stays accurate when placed next to other characters.
+2. "faceAndFeatures": Specify face shape, eye color/shape, nose/snout shape, exact ear shape/flop, hair/fur length & texture, tail shape (if pet), and signature warm expression.
+3. "exactMarkings": Be hyper-explicit about LEFT vs. RIGHT side anatomy! Explicitly note which side has patches, spots, freckles, blaze, collar tag, paw socks, ear tip colors, or hair part (e.g., "cinnamon patch over LEFT eye only, white diamond on forehead, white socks on BOTH front paws and RIGHT hind paw"). If none, state "No asymmetrical markings; even coat/skin tone throughout."
+4. "colors": Give exact, repeatable color names for fur/skin, hair, eyes, nose, and core accents.
+5. "signatureDetails": List iconic recurring details (glasses shape, collar/bandana/charm, bow, gap-tooth grin, favorite tiny backpack, etc.).
+6. "neverChangeRules": Write 3 to 5 strict, imperative continuity rules that MUST NEVER drift between pages or books (e.g., "LEFT eye always has the brown patch—never mirror it to the right; ears are always half-flopped; brass star tag always hangs from the red collar").
+7. "outfits": Propose 3 distinct, practical storybook outfits (first MUST be "Everyday", followed by 2 useful alternates like "Pajamas" and "Winter" or "Rainy Day") tailored to this character (for pets, use collar/bandana/sweater/raincoat outfits).
+
+Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
+{
+  "suggestedName": "Warm storybook name",
+  "suggestedRole": "Role",
+  "visualDNA": {
+    "buildAndScale": "...",
+    "faceAndFeatures": "...",
+    "exactMarkings": "...",
+    "colors": "...",
+    "signatureDetails": "...",
+    "neverChangeRules": "..."
+  },
+  "outfits": [
+    { "name": "Everyday", "description": "..." },
+    { "name": "Pajamas", "description": "..." },
+    { "name": "Winter", "description": "..." }
+  ]
+}`;
+
+      const contentParts: any[] = [
+        ...safePhotos.map((url) => ({
+          type: "image_url",
+          image_url: { url },
+        })),
+        { type: "text", text: promptText },
+      ];
+
+      const payload = {
+        model: preset.id,
+        messages: [{ role: "user", content: contentParts }],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "vault_character_dna",
+            strict: true,
+            schema: {
+              type: "object",
+              properties: {
+                suggestedName: { type: "string" },
+                suggestedRole: { type: "string" },
+                visualDNA: {
+                  type: "object",
+                  properties: {
+                    buildAndScale: { type: "string" },
+                    faceAndFeatures: { type: "string" },
+                    exactMarkings: { type: "string" },
+                    colors: { type: "string" },
+                    signatureDetails: { type: "string" },
+                    neverChangeRules: { type: "string" },
+                  },
+                  required: [
+                    "buildAndScale",
+                    "faceAndFeatures",
+                    "exactMarkings",
+                    "colors",
+                    "signatureDetails",
+                    "neverChangeRules",
+                  ],
+                  additionalProperties: false,
+                },
+                outfits: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      description: { type: "string" },
+                    },
+                    required: ["name", "description"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["suggestedName", "suggestedRole", "visualDNA", "outfits"],
+              additionalProperties: false,
+            },
+          },
+        },
+      };
+
+      const { data, usedModel } = await openRouterChat(payload);
+      const rawText = extractTextFromMessageContent(
+        data?.choices?.[0]?.message?.content
+      );
+      if (!rawText) {
+        throw new Error("AI returned an empty Visual DNA profile.");
+      }
+
+      const parsed = parseJsonResponse(rawText);
+      const dnaRaw = parsed?.visualDNA || {};
+      const visualDNA = {
+        buildAndScale: String(dnaRaw.buildAndScale || "").trim(),
+        faceAndFeatures: String(dnaRaw.faceAndFeatures || "").trim(),
+        exactMarkings: String(dnaRaw.exactMarkings || "").trim(),
+        colors: String(dnaRaw.colors || "").trim(),
+        signatureDetails: String(dnaRaw.signatureDetails || "").trim(),
+        neverChangeRules: String(dnaRaw.neverChangeRules || "").trim(),
+      };
+
+      const outfits = Array.isArray(parsed?.outfits)
+        ? parsed.outfits
+            .filter((o: any) => o && (o.name || o.description))
+            .slice(0, 6)
+            .map((o: any) => ({
+              name: String(o.name || "Outfit").trim().slice(0, 60),
+              description: String(o.description || "").trim().slice(0, 400),
+            }))
+        : [];
+
+      res.json({
+        suggestedName:
+          safeName ||
+          String(parsed?.suggestedName || "Storybook Friend").trim().slice(0, 120),
+        suggestedRole:
+          safeRole ||
+          String(parsed?.suggestedRole || "Main Character").trim().slice(0, 120),
+        visualDNA,
+        outfits,
+        usage: extractUsage(data, usedModel),
+      });
+    } catch (error: any) {
+      console.error("Character DNA extraction error:", error);
+      const formatted = formatApiError(
+        error,
+        "Failed to build Character Visual DNA."
+      );
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   // 3. Book Outline & Children's Storyboard Generation
   router.post("/outline", async (req: Request, res: Response) => {
     try {
@@ -1550,7 +1743,7 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
     }
   });
 
-  // 4. Image Generation (Covers, Standard Sketches, Children's Illustrations & Character Sheets)
+  // 4. Image Generation (Covers, Standard Sketches, Children's Illustrations, Turnaround Sheets, Sheet Tweaks & 1-Click Character Fixes)
   router.post("/image", async (req: Request, res: Response) => {
     try {
       const {
@@ -1559,12 +1752,21 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         model,
         mode = "cover",
         referenceImages = [],
+        referenceLabels = [],
       } = (req.body || {}) as {
         prompt?: string;
         aspectRatio?: string;
         model?: string;
-        mode?: "cover" | "sketch" | "childrens-illustration" | "character-sheet";
+        mode?:
+          | "cover"
+          | "sketch"
+          | "childrens-illustration"
+          | "character-sheet"
+          | "turnaround-sheet"
+          | "tweak-sheet"
+          | "fix-character";
         referenceImages?: string[];
+        referenceLabels?: string[];
       };
 
       if (!prompt || typeof prompt !== "string") {
@@ -1577,26 +1779,42 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         ? aspectRatio
         : "1:1";
       const preset = resolveAllowedModel("image", model);
-      const safeRefs = sanitizeReferenceImages(referenceImages);
+      const safeRefs = sanitizeReferenceImages(referenceImages, 6);
+      const safeLabels = sanitizeReferenceLabels(referenceLabels, safeRefs.length);
 
-      let finalPrompt = prompt.trim().slice(0, 12000);
-      if (safeMode === "character-sheet" && safeRefs.length > 0) {
-        finalPrompt = `Transform the real person, dog, or pet in the attached reference photo into an adorable, expressive illustrated children's book cartoon character that unmistakably resembles them—preserving exact fur markings, breed, ears, and collar (for pets) or hair color/style, skin tone, facial features, glasses, and outfit (for people)—rendered fully as a hand-illustrated storybook cartoon (NOT a photograph).\n\n${finalPrompt}`;
+      let finalPrompt = prompt.trim().slice(0, 14000);
+      const hasExplicitRefMap = /ORDERED REFERENCE IMAGE MAP|Reference 1\s*=/i.test(finalPrompt);
+      const refHeaderPrefix =
+        safeLabels.length > 0 && !hasExplicitRefMap
+          ? `ORDERED REFERENCE IMAGE MAP:\n${safeLabels.join("\n")}\n\n`
+          : "";
+
+      if (safeMode === "turnaround-sheet") {
+        finalPrompt = `Generate ONE clean 3-view full-body character turnaround model sheet (Front view on left, 3/4 view in center, Back view on right) standing on a pure plain solid white (#FFFFFF) background with ZERO text, ZERO labels, ZERO letters, ZERO color swatches, and ZERO watermarks.\n\n${refHeaderPrefix}${finalPrompt}`;
+      } else if (safeMode === "tweak-sheet" && safeRefs.length > 0) {
+        finalPrompt = `Edit the attached 3-view character turnaround model sheet (Reference 1). Preserve the exact Front / 3/4 / Back horizontal layout, plain solid white (#FFFFFF) background, character identity, proportions, and locked art style while applying ONLY the requested tweak across all three views. ZERO text, ZERO labels, ZERO letters, and ZERO watermarks.\n\n${refHeaderPrefix}${finalPrompt}`;
+      } else if (safeMode === "fix-character" && safeRefs.length > 0) {
+        finalPrompt = `Targeted image-to-image character consistency edit. Reference 1 is the current storybook page illustration whose background, lighting, framing, scenery, and open text space MUST be preserved. Any subsequent reference image(s) are authoritative character turnaround sheets—match their exact faces, left/right markings, colors, outfits, and proportions. Render ONE continuous storybook scene with ZERO split-screen grids, ZERO turnaround poses, and ZERO text/letters.\n\n${refHeaderPrefix}${finalPrompt}`;
+      } else if (safeMode === "character-sheet" && safeRefs.length > 0) {
+        finalPrompt = `Transform the real person, dog, or pet in the attached reference photo into an adorable, expressive illustrated children's book cartoon character that unmistakably resembles them—preserving exact fur markings, breed, ears, and collar (for pets) or hair color/style, skin tone, facial features, glasses, and outfit (for people)—rendered fully as a hand-illustrated storybook cartoon (NOT a photograph).\n\n${refHeaderPrefix}${finalPrompt}`;
       } else if (safeMode === "childrens-illustration" && safeRefs.length > 0) {
-        finalPrompt = `Use the attached reference image(s) to preserve exact character faces, proportions, outfits, colors, and visual art style.\n\n${finalPrompt}`;
+        finalPrompt = `STRICT MULTI-REFERENCE CHARACTER CONSISTENCY: Use the attached ordered turnaround reference image(s) to preserve exact character faces, left/right markings, proportions, colors, and active outfits in ONE unified storybook scene. NEVER draw a split-screen grid, turnaround lineup, or baked-in text.\n\n${refHeaderPrefix}${finalPrompt}`;
+      } else if (safeMode === "cover" && safeRefs.length > 0) {
+        finalPrompt = `STRICT MULTI-REFERENCE CHARACTER CONSISTENCY: Use the attached ordered turnaround reference image(s) to preserve exact character faces, left/right markings, proportions, colors, and outfits on this single flat 2D front cover scene. NEVER draw a split-screen grid or turnaround pose lineup.\n\n${refHeaderPrefix}${finalPrompt}`;
       }
 
       const imageDeadline = Date.now() + (IS_SERVERLESS ? 52_000 : 110_000);
 
       const buildPayload = (
         targetModelId: string,
-        includeRefs: boolean,
+        refCount: number,
         includeAspectRatio: boolean
       ) => {
+        const usedRefs = safeRefs.slice(0, Math.max(0, refCount));
         const userContent: any =
-          includeRefs && safeRefs.length > 0
+          usedRefs.length > 0
             ? [
-                ...safeRefs.map((url) => ({
+                ...usedRefs.map((url) => ({
                   type: "image_url",
                   image_url: { url },
                 })),
@@ -1625,51 +1843,65 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
         return body;
       };
 
+      // Build graceful descending reference-count schedule so models with lower reference caps
+      // step down smoothly (e.g. 5 -> 3 -> 1 -> 0) instead of failing outright.
+      const buildRefSchedule = (totalRefs: number): number[] => {
+        if (totalRefs <= 0) return [0];
+        const steps = new Set<number>([totalRefs]);
+        if (totalRefs > 3) steps.add(3);
+        if (totalRefs > 2 && safeMode === "fix-character") steps.add(2);
+        if (totalRefs > 1) steps.add(1);
+        steps.add(0);
+        return Array.from(steps).sort((a, b) => b - a);
+      };
+
       const callImageModel = async (targetModelId: string, timeoutMs: number) => {
-        try {
-          return await openRouterPostJson(
-            "/chat/completions",
-            buildPayload(targetModelId, safeRefs.length > 0, true),
-            timeoutMs
-          );
-        } catch (firstErr: any) {
-          const status = Number(firstErr?.status || 0);
-          const isParamRejection = status === 400 || status === 422;
+        const refSchedule = buildRefSchedule(safeRefs.length);
+        let lastParamErr: any = null;
+
+        for (let idx = 0; idx < refSchedule.length; idx++) {
+          const refCount = refSchedule[idx];
           const rem = imageDeadline - Date.now();
-          if (!isParamRejection || rem < 6000) throw firstErr;
+          if (idx > 0 && rem < 6000) break;
 
-          if (safeRefs.length > 0) {
-            warning =
-              "Model fell back to text-only character descriptors because reference images were not accepted by this preset.";
-            try {
-              return await openRouterPostJson(
-                "/chat/completions",
-                buildPayload(targetModelId, false, true),
-                Math.min(timeoutMs, rem - 1500)
-              );
-            } catch (secondErr: any) {
-              const secondStatus = Number(secondErr?.status || 0);
-              const rem2 = imageDeadline - Date.now();
-              if ((secondStatus === 400 || secondStatus === 422) && rem2 >= 6000) {
-                warning =
-                  "Model fell back to default aspect ratio and text descriptors for this preset.";
-                return await openRouterPostJson(
-                  "/chat/completions",
-                  buildPayload(targetModelId, false, false),
-                  Math.min(timeoutMs, rem2 - 1500)
-                );
-              }
-              throw secondErr;
+          try {
+            const result = await openRouterPostJson(
+              "/chat/completions",
+              buildPayload(targetModelId, refCount, true),
+              Math.min(timeoutMs, Math.max(5000, rem - 1500))
+            );
+            if (safeRefs.length > 0 && refCount < safeRefs.length) {
+              warning =
+                refCount === 0
+                  ? "Model fell back to text-only character descriptors because reference images were not accepted by this preset."
+                  : `This image model accepted ${refCount} of ${safeRefs.length} reference images; prioritized the primary reference(s) with full Visual DNA text.`;
             }
+            return result;
+          } catch (err: any) {
+            const status = Number(err?.status || 0);
+            const isParamRejection = status === 400 || status === 422;
+            if (!isParamRejection) {
+              throw err;
+            }
+            lastParamErr = err;
           }
+        }
 
-          warning = "Model fell back to default aspect ratio for this preset.";
+        // Final parameter fallback: retry without explicit image_config.aspect_ratio
+        const remFinal = imageDeadline - Date.now();
+        if (lastParamErr && remFinal >= 6000) {
+          warning =
+            safeRefs.length > 0
+              ? "Model fell back to default aspect ratio and text descriptors for this preset."
+              : "Model fell back to default aspect ratio for this preset.";
           return await openRouterPostJson(
             "/chat/completions",
-            buildPayload(targetModelId, false, false),
-            Math.min(timeoutMs, rem - 1500)
+            buildPayload(targetModelId, 0, false),
+            Math.min(timeoutMs, remFinal - 1500)
           );
         }
+
+        throw lastParamErr || new Error("Image model rejected request parameters.");
       };
 
       let data: any;

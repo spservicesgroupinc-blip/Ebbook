@@ -2,6 +2,7 @@ import {
   BookOutline,
   ChapterOutline,
   CharacterBibleEntry,
+  CharacterVisualDNA,
   ChildrensConfig,
   MarketTrendIdea,
   PicturePageLayout,
@@ -42,7 +43,10 @@ export type ImageGenerationMode =
   | 'cover'
   | 'sketch'
   | 'childrens-illustration'
-  | 'character-sheet';
+  | 'character-sheet'
+  | 'turnaround-sheet'
+  | 'tweak-sheet'
+  | 'fix-character';
 
 interface UsagePayload {
   model: string;
@@ -281,6 +285,61 @@ export const describeCharacterFromPhoto = async (
   };
 };
 
+export interface GeneratedCharacterDNAResult {
+  suggestedName: string;
+  suggestedRole: string;
+  visualDNA: CharacterVisualDNA;
+  outfits: Array<{ name: string; description: string }>;
+}
+
+export const generateCharacterVisualDNA = async (input: {
+  description?: string;
+  photos?: string[];
+  name?: string;
+  role?: string;
+  artStylePrompt?: string;
+  modelOverride?: string;
+}): Promise<GeneratedCharacterDNAResult> => {
+  const model =
+    input.modelOverride || ModelPreferencesService.getPreferences().writing;
+  const compactedPhotos = Array.isArray(input.photos)
+    ? await Promise.all(
+        input.photos
+          .slice(0, 3)
+          .map((photo) => compactImageForUpload(photo, 896, 0.8))
+      )
+    : [];
+
+  const data = await postAI<{
+    suggestedName: string;
+    suggestedRole: string;
+    visualDNA: CharacterVisualDNA;
+    outfits: Array<{ name: string; description: string }>;
+    usage?: UsagePayload | null;
+  }>('character-dna', {
+    description: input.description || '',
+    photos: compactedPhotos,
+    name: input.name || '',
+    role: input.role || '',
+    artStylePrompt: input.artStylePrompt || '',
+    model,
+  });
+
+  return {
+    suggestedName: data.suggestedName || input.name || 'Storybook Friend',
+    suggestedRole: data.suggestedRole || input.role || 'Main Character',
+    visualDNA: {
+      buildAndScale: data.visualDNA?.buildAndScale || '',
+      faceAndFeatures: data.visualDNA?.faceAndFeatures || '',
+      exactMarkings: data.visualDNA?.exactMarkings || '',
+      colors: data.visualDNA?.colors || '',
+      signatureDetails: data.visualDNA?.signatureDetails || '',
+      neverChangeRules: data.visualDNA?.neverChangeRules || '',
+    },
+    outfits: Array.isArray(data.outfits) ? data.outfits : [],
+  };
+};
+
 export const generateOutline = async (
   sources: Source[],
   customInstruction?: string,
@@ -333,17 +392,22 @@ export const generateImageWithMeta = async (
     modelOverride?: string;
     mode?: ImageGenerationMode;
     referenceImages?: string[];
+    referenceLabels?: string[];
   }
 ): Promise<GeneratedImageResult> => {
   const model =
     options?.modelOverride || ModelPreferencesService.getPreferences().image;
-  const compactedRefs = Array.isArray(options?.referenceImages)
-    ? await Promise.all(
-        options.referenceImages
-          .slice(0, 4)
-          .map((img) => compactImageForUpload(img, 768, 0.78))
-      )
+  const rawRefs = Array.isArray(options?.referenceImages)
+    ? options!.referenceImages.slice(0, 6)
     : [];
+  const maxDim = rawRefs.length >= 3 ? 680 : 768;
+  const quality = rawRefs.length >= 3 ? 0.74 : 0.78;
+  const compactedRefs =
+    rawRefs.length > 0
+      ? await Promise.all(
+          rawRefs.map((img) => compactImageForUpload(img, maxDim, quality))
+        )
+      : [];
   const data = await postAI<{
     image: string;
     mimeType?: string;
@@ -355,6 +419,9 @@ export const generateImageWithMeta = async (
     model,
     mode: options?.mode || 'cover',
     referenceImages: compactedRefs,
+    referenceLabels: Array.isArray(options?.referenceLabels)
+      ? options!.referenceLabels.slice(0, compactedRefs.length)
+      : undefined,
   });
   return {
     image: data.image,

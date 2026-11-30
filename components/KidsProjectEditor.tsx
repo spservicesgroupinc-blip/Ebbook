@@ -6,6 +6,7 @@ import {
   ChildrensConfig,
   PicturePage,
   User,
+  VaultCharacter,
 } from '../types';
 import {
   generateChildrensStoryboard,
@@ -22,8 +23,8 @@ import {
   compressImageBase64,
   createDefaultChildrensConfig,
   getTrimSpec,
-  toDataUri,
 } from '../services/kidsPresets';
+import { collectOrderedReferencesForCover } from '../services/characterVault';
 import { KidsProjectSetup } from './KidsProjectSetup';
 import { KidsStoryboardBuilder } from './KidsStoryboardBuilder';
 import { KidsBookStudio } from './KidsBookStudio';
@@ -43,6 +44,8 @@ interface KidsProjectEditorProps {
   onBack: () => void;
   user?: User;
   onOpenModels?: () => void;
+  vaultCharacters?: VaultCharacter[];
+  onSaveVaultCharacter?: (character: VaultCharacter) => void;
 }
 
 const KIDS_STEPS = [
@@ -64,6 +67,8 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
   onBack,
   user,
   onOpenModels,
+  vaultCharacters = [],
+  onSaveVaultCharacter,
 }) => {
   const [localTitle, setLocalTitle] = useState(project.title);
   const [isGeneratingStoryboard, setIsGeneratingStoryboard] = useState(false);
@@ -189,21 +194,22 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
     setError(null);
     try {
       const trim = getTrimSpec(config.trimSize);
+      const { referenceImages, referenceLabels, charRefIndexMap } =
+        collectOrderedReferencesForCover(characterBible);
       const prompt = composeChildrensCoverPrompt(
         project.outline.title,
         project.outline.description,
         effectiveAuthorName,
         config,
-        characterBible
+        characterBible,
+        referenceLabels,
+        charRefIndexMap
       );
-      const referenceImages = characterBible
-        .filter((c) => c.referenceImageBase64)
-        .slice(0, 3)
-        .map((c) => toDataUri(c.referenceImageBase64!));
 
       const res = await generateImageWithMeta(prompt, trim.aspectRatio, {
         mode: 'cover',
         referenceImages,
+        referenceLabels,
       });
       const compressed = await compressImageBase64(res.image, 1800, 0.92);
 
@@ -407,6 +413,8 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
               project={project}
               config={config}
               characterBible={characterBible}
+              vaultCharacters={vaultCharacters}
+              onSaveVaultCharacter={onSaveVaultCharacter}
               onUpdateProject={updateProject}
               onUpdateConfig={handleUpdateConfig}
               onUpdateCharacterBible={(chars: CharacterBibleEntry[]) =>

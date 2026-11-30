@@ -8,9 +8,10 @@
  *  2. Strictly Isolated Author Accounts (each user gets their own unique Google
  *     Drive subfolder inside "Lore_Cloud_Accounts", salted SHA-256 password hash,
  *     and a per-account session token verified on every Drive/Docs request).
- *  3. Per-Author Google Drive Sync (syncUp, syncDown, deleteProject) using
- *     server-verified FolderID lookups so accounts can NEVER read or overwrite
- *     another user's books.
+ *  3. Per-Author Google Drive Sync (syncUp, syncDown, deleteProject for books
+ *     AND saveCharacter, loadCharacters, deleteCharacter for Character Vault)
+ *     using server-verified FolderID lookups so accounts can NEVER read or
+ *     overwrite another user's books or characters.
  *  4. Google Docs Manuscript & Children's Book Export (with Author Credit).
  *
  * SETUP / UPDATE STEPS:
@@ -405,6 +406,9 @@ function doPost(e) {
     if (action === "syncUp") return saveProject(data, doc);
     if (action === "syncDown") return loadProjects(data, doc);
     if (action === "deleteProject") return deleteProject(data, doc);
+    if (action === "saveCharacter") return saveCharacter(data, doc);
+    if (action === "loadCharacters") return loadCharacters(data, doc);
+    if (action === "deleteCharacter") return deleteCharacter(data, doc);
     if (action === "exportDoc") return exportToDoc(data, doc);
 
     return response({ status: "error", message: "Invalid action: " + action });
@@ -659,6 +663,101 @@ function deleteProject(data, doc) {
     status: "success",
     deletedCount: deletedCount,
     message: "Deleted from Drive"
+  });
+}
+
+// ============================================================================
+// 5B. PER-ACCOUNT CHARACTER VAULT DRIVE SYNC
+// ============================================================================
+
+function saveCharacter(data, doc) {
+  const character = data.character;
+  if (!character || !character.id) {
+    throw new Error("Missing character data");
+  }
+
+  const auth = resolveAuthorizedUserFolder(data, doc);
+  const folder = auth.folder;
+  const safeId = String(character.id).replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeId) throw new Error("Invalid character ID");
+
+  const fileName = "lore_character_" + safeId + ".json";
+  const serialized = JSON.stringify(character);
+
+  const files = folder.getFilesByName(fileName);
+  let updated = false;
+  while (files.hasNext()) {
+    const file = files.next();
+    if (!file.isTrashed()) {
+      file.setContent(serialized);
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) {
+    folder.createFile(fileName, serialized, "application/json");
+  }
+
+  return response({ status: "success", message: "Character saved to Drive" });
+}
+
+function loadCharacters(data, doc) {
+  const auth = resolveAuthorizedUserFolder(data, doc);
+  const folder = auth.folder;
+
+  const files = folder.getFiles();
+  const characters = [];
+  const seenIds = {};
+
+  while (files.hasNext()) {
+    const file = files.next();
+    if (file.isTrashed()) continue;
+
+    const name = file.getName();
+    if (name.indexOf("lore_character_") !== 0 || name.slice(-5) !== ".json") continue;
+
+    try {
+      const json = JSON.parse(file.getBlob().getDataAsString());
+      if (!json || typeof json !== "object") continue;
+      if (!json.id) {
+        json.id = name.replace("lore_character_", "").replace(".json", "");
+      }
+      if (!seenIds[json.id]) {
+        seenIds[json.id] = true;
+        characters.push(json);
+      }
+    } catch (err) {
+      // Skip malformed character JSON files so one bad file never breaks sync
+    }
+  }
+
+  return response({ status: "success", characters: characters });
+}
+
+function deleteCharacter(data, doc) {
+  const rawCharId = String(data.characterId || "").trim();
+  const safeId = rawCharId.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeId) {
+    throw new Error("Missing character ID");
+  }
+
+  const auth = resolveAuthorizedUserFolder(data, doc);
+  const fileName = "lore_character_" + safeId + ".json";
+  const files = auth.folder.getFilesByName(fileName);
+  let deletedCount = 0;
+
+  while (files.hasNext()) {
+    const file = files.next();
+    if (!file.isTrashed()) {
+      file.setTrashed(true);
+      deletedCount++;
+    }
+  }
+
+  return response({
+    status: "success",
+    deletedCount: deletedCount,
+    message: "Character deleted from Drive"
   });
 }
 

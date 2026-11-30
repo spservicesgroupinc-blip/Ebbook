@@ -7,7 +7,6 @@ import {
   ChildrensFontFamily,
   PicturePage,
   PicturePageLayout,
-  SourceType,
   User,
 } from '../types';
 import {
@@ -21,6 +20,11 @@ import {
   sampleImageBandPalette,
   toDataUri,
 } from '../services/kidsPresets';
+import {
+  collectOrderedReferencesForPage,
+  composeFixCharacterPrompt,
+  getCharacterSheetImage,
+} from '../services/characterVault';
 import {
   generateImageWithMeta,
   generateSpeech,
@@ -52,11 +56,13 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Ruler,
   Sliders,
   Sparkles,
   Square,
   Type,
+  UserCheck,
   Volume2,
   Wand2,
   X,
@@ -161,6 +167,11 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   const [polishInstruction, setPolishInstruction] = useState('');
   const [isPolishing, setIsPolishing] = useState(false);
 
+  // Targeted "Fix Character" state
+  const [showFixCharacter, setShowFixCharacter] = useState(false);
+  const [fixInstruction, setFixInstruction] = useState('');
+  const [isFixingCharacter, setIsFixingCharacter] = useState(false);
+
   // Export states
   const [exportingKind, setExportingKind] = useState<string | null>(null);
   const [notification, setNotification] = useState<{
@@ -195,6 +206,11 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
     setNotification({ message, type });
     setTimeout(() => setNotification(null), 4500);
   };
+
+  useEffect(() => {
+    setShowFixCharacter(false);
+    setFixInstruction('');
+  }, [activePage?.id]);
 
   useEffect(() => {
     return () => {
@@ -263,31 +279,6 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
     setIsPlaying(false);
   };
 
-  const collectReferenceImagesForPage = (page: PicturePage): string[] => {
-    const refs: string[] = [];
-    for (const charId of page.characterIds) {
-      const char = characterBible.find((c) => c.id === charId);
-      if (char?.referenceImageBase64) {
-        refs.push(toDataUri(char.referenceImageBase64));
-      }
-      if (refs.length >= 3) break;
-    }
-    // Add up to 1 global uploaded style reference image if slots remain
-    if (refs.length < 4) {
-      const styleImg = project.sources.find(
-        (s) => s.type === SourceType.IMAGE && s.content
-      );
-      if (styleImg) {
-        refs.push(
-          styleImg.content.startsWith('data:')
-            ? styleImg.content
-            : `data:${styleImg.mimeType || 'image/jpeg'};base64,${styleImg.content}`
-        );
-      }
-    }
-    return refs.slice(0, 4);
-  };
-
   const updatePageById = (pageId: string, updates: Partial<PicturePage>) => {
     const next = pagesRef.current.map((p) =>
       p.id === pageId ? { ...p, ...updates } : p
@@ -302,13 +293,17 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   ): Promise<{ ok: boolean; fatal?: boolean; warning?: string; error?: string }> => {
     updatePageById(page.id, { imageStatus: 'generating', errorMessage: undefined });
 
+    const { referenceImages, referenceLabels, charRefIndexMap } =
+      collectOrderedReferencesForPage(page, characterBible, project.sources);
+
     const prompt = composePageIllustrationPrompt(
       page,
       config,
       characterBible,
-      tweak
+      tweak,
+      referenceLabels,
+      charRefIndexMap
     );
-    const referenceImages = collectReferenceImagesForPage(page);
 
     const MAX_ATTEMPTS = 3;
     let lastError: any = null;
@@ -318,9 +313,11 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
         const res = await generateImageWithMeta(prompt, trim.aspectRatio, {
           mode: 'childrens-illustration',
           referenceImages,
+          referenceLabels,
         });
         const compressed = await compressImageBase64(res.image, 1800, 0.92);
         updatePageById(page.id, {
+          previousImageBase64: page.imageBase64 || page.previousImageBase64,
           imageBase64: compressed,
           imageStatus: 'done',
           errorMessage: undefined,
@@ -406,7 +403,12 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   };
 
   const handleRegenerateActivePage = async () => {
-    if (!activePage || isBatchGenerating || activePage.imageStatus === 'generating') {
+    if (
+      !activePage ||
+      isBatchGenerating ||
+      isFixingCharacter ||
+      activePage.imageStatus === 'generating'
+    ) {
       return;
     }
     const res = await generateSingleIllustration(activePage, tweakInstruction);
@@ -418,6 +420,95 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
     } else {
       showNotice(res.error || 'Artwork regeneration failed.', 'error');
     }
+  };
+
+  const getLinkedFixCharacters = (page: PicturePage): CharacterBibleEntry[] => {
+    const assigned = characterBible.filter((c) => page.characterIds.includes(c.id));
+    if (assigned.length > 0) return assigned;
+    return characterBible.filter((c) => Boolean(getCharacterSheetImage(c))).slice(0, 4);
+  };
+
+  const handleFixCharacter = async () => {
+    if (
+      !activePage ||
+      !activePage.imageBase64 ||
+      !fixInstruction.trim() ||
+      isBatchGenerating ||
+      isFixingCharacter ||
+      activePage.imageStatus === 'generating'
+    ) {
+      return;
+    }
+
+    setIsFixingCharacter(true);
+    updatePageById(activePage.id, {
+      imageStatus: 'generating',
+      errorMessage: undefined,
+    });
+
+    try {
+      const linkedChars = getLinkedFixCharacters(activePage);
+      const referenceImages: string[] = [toDataUri(activePage.imageBase64)];
+      const referenceLabels: string[] = [
+        'Reference 1 = Current book page illustration to edit in place',
+      ];
+
+      for (const char of linkedChars) {
+        const sheet = getCharacterSheetImage(char);
+        if (sheet && referenceImages.length < 6) {
+          referenceImages.push(toDataUri(sheet));
+          referenceLabels.push(
+            `Reference ${referenceImages.length} = ${char.name || 'Character'} turnaround sheet`
+          );
+        }
+      }
+
+      const prompt = composeFixCharacterPrompt(
+        activePage,
+        config,
+        linkedChars,
+        fixInstruction.trim()
+      );
+
+      const res = await generateImageWithMeta(prompt, trim.aspectRatio, {
+        mode: 'fix-character',
+        referenceImages,
+        referenceLabels,
+      });
+
+      const compressed = await compressImageBase64(res.image, 1800, 0.92);
+      updatePageById(activePage.id, {
+        previousImageBase64: activePage.imageBase64,
+        imageBase64: compressed,
+        imageStatus: 'done',
+        errorMessage: undefined,
+      });
+      setFixInstruction('');
+      setShowFixCharacter(false);
+      showNotice(
+        res.warning ||
+          `Page ${activePage.pageNumber} character fix applied! Click Revert anytime to undo.`
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Targeted character fix failed.';
+      updatePageById(activePage.id, {
+        imageStatus: 'done',
+        errorMessage: msg,
+      });
+      showNotice(msg, 'error');
+    } finally {
+      setIsFixingCharacter(false);
+    }
+  };
+
+  const handleRevertActivePage = () => {
+    if (!activePage || !activePage.previousImageBase64 || isFixingCharacter) return;
+    updatePageById(activePage.id, {
+      imageBase64: activePage.previousImageBase64,
+      previousImageBase64: undefined,
+      errorMessage: undefined,
+    });
+    showNotice(`Reverted Page ${activePage.pageNumber} artwork to previous version.`);
   };
 
   const handlePolishStoryText = async () => {
@@ -1639,22 +1730,156 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
                       Edit Page {activePage.pageNumber} Text &amp; Artwork
                     </h4>
                   </div>
-                  <select
-                    value={activePage.layout}
-                    onChange={(e) =>
-                      updatePageById(activePage.id, {
-                        layout: e.target.value as PicturePageLayout,
-                      })
-                    }
-                    className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700 outline-none"
-                  >
-                    {PICTURE_PAGE_LAYOUTS.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.label}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activePage.imageBase64 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowFixCharacter((prev) => !prev)}
+                        disabled={
+                          isBatchGenerating ||
+                          isFixingCharacter ||
+                          activePage.imageStatus === 'generating'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap disabled:opacity-45 ${
+                          showFixCharacter
+                            ? 'bg-blue-950 text-white border-blue-950'
+                            : 'bg-white text-slate-800 border-slate-300 hover:border-blue-400 hover:text-blue-700'
+                        }`}
+                        title="Send this page artwork + linked character turnaround sheet(s) for a targeted character fix"
+                      >
+                        <UserCheck size={13} />
+                        Fix Character
+                      </button>
+                    )}
+
+                    {activePage.previousImageBase64 && (
+                      <button
+                        type="button"
+                        onClick={handleRevertActivePage}
+                        disabled={
+                          isBatchGenerating ||
+                          isFixingCharacter ||
+                          activePage.imageStatus === 'generating'
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition-colors whitespace-nowrap disabled:opacity-45"
+                        title="Revert to the previous artwork version (1-step undo)"
+                      >
+                        <RotateCcw size={13} />
+                        Revert
+                      </button>
+                    )}
+
+                    <select
+                      value={activePage.layout}
+                      onChange={(e) =>
+                        updatePageById(activePage.id, {
+                          layout: e.target.value as PicturePageLayout,
+                        })
+                      }
+                      className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700 outline-none"
+                    >
+                      {PICTURE_PAGE_LAYOUTS.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
+
+                {/* Targeted 1-Click Fix Character Panel */}
+                {showFixCharacter && activePage.imageBase64 && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                          <UserCheck size={14} className="text-blue-600" />
+                          Targeted Character Fix (Image-to-Image)
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Sends this exact page artwork alongside linked turnaround sheet(s) to fix only the character while keeping the scene intact.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowFixCharacter(false)}
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                        aria-label="Close character fix box"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const linked = getLinkedFixCharacters(activePage);
+                      const withSheets = linked.filter((c) =>
+                        Boolean(getCharacterSheetImage(c))
+                      );
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                          <span className="font-semibold text-slate-700">
+                            References sent:
+                          </span>
+                          <span>Current Page {activePage.pageNumber}</span>
+                          {withSheets.map((c) => (
+                            <React.Fragment key={c.id}>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-medium text-blue-700">
+                                {c.name || 'Character'} turnaround sheet
+                              </span>
+                            </React.Fragment>
+                          ))}
+                          {withSheets.length === 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-700">
+                                No turnaround sheet attached (uses Visual DNA text only)
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={fixInstruction}
+                        disabled={isFixingCharacter}
+                        onChange={(e) => setFixInstruction(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (
+                            e.key === 'Enter' &&
+                            !isFixingCharacter &&
+                            fixInstruction.trim()
+                          ) {
+                            e.preventDefault();
+                            handleFixCharacter();
+                          }
+                        }}
+                        placeholder="e.g., fix collar color, match left ear patch, make puppy smaller next to girl"
+                        className="flex-1 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-400 outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleFixCharacter}
+                        disabled={
+                          isFixingCharacter ||
+                          isBatchGenerating ||
+                          !fixInstruction.trim()
+                        }
+                        className="px-4 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 whitespace-nowrap shrink-0"
+                      >
+                        {isFixingCharacter ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <UserCheck size={13} />
+                        )}
+                        {isFixingCharacter ? 'Fixing Character...' : 'Apply Character Fix'}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {activePage.errorMessage && (
                   <div className="bg-red-50 border border-red-200 text-red-700 text-xs px-3.5 py-2.5 rounded-lg">
@@ -1705,7 +1930,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
                   {/* Illustration Prompt + Tweak & Regenerate */}
                   <div className="space-y-2.5">
                     <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Illustration Prompt (Character Bible refs auto-attached)
+                      Illustration Prompt (Turnaround sheets &amp; Visual DNA auto-attached)
                     </label>
                     <textarea
                       value={activePage.illustrationPrompt}
@@ -1730,6 +1955,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
                         onClick={handleRegenerateActivePage}
                         disabled={
                           isBatchGenerating ||
+                          isFixingCharacter ||
                           activePage.imageStatus === 'generating'
                         }
                         className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50 shrink-0"

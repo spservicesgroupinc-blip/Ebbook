@@ -1,13 +1,15 @@
-import { BookProject, User } from '../types';
+import { BookProject, User, VaultCharacter } from '../types';
 
 const DB_PREFIX = 'LoreDB_user_';
 const STORE_PROJECTS = 'projects';
 const STORE_SETTINGS = 'settings';
-const VERSION = 1;
+const STORE_CHARACTERS = 'characters';
+const VERSION = 2;
 
 /**
  * Produces a deterministic, filesystem-safe IndexedDB namespace unique to one user account
- * so two accounts signed into the same browser can never see or overwrite each other's books.
+ * so two accounts signed into the same browser can never see or overwrite each other's books
+ * or saved Character Vault profiles.
  */
 export function getUserStorageKey(
   user?: Pick<User, 'username' | 'folderId'>
@@ -32,6 +34,9 @@ const initUserDB = (userKey: string): Promise<IDBDatabase> => {
       }
       if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
         db.createObjectStore(STORE_SETTINGS);
+      }
+      if (!db.objectStoreNames.contains(STORE_CHARACTERS)) {
+        db.createObjectStore(STORE_CHARACTERS, { keyPath: 'id' });
       }
     };
   });
@@ -66,6 +71,52 @@ export const StorageService = {
       const clearReq = store.clear();
       clearReq.onsuccess = () => {
         projects.forEach((p) => store.put(p));
+      };
+
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+    });
+  },
+
+  async getAllCharacters(userKey: string): Promise<VaultCharacter[]> {
+    if (!userKey) return [];
+    const db = await initUserDB(userKey);
+    return new Promise((resolve, reject) => {
+      if (!db.objectStoreNames.contains(STORE_CHARACTERS)) {
+        db.close();
+        resolve([]);
+        return;
+      }
+      const tx = db.transaction(STORE_CHARACTERS, 'readonly');
+      const store = tx.objectStore(STORE_CHARACTERS);
+      const request = store.getAll();
+      request.onsuccess = () => {
+        db.close();
+        resolve(request.result || []);
+      };
+      request.onerror = () => {
+        db.close();
+        reject(request.error);
+      };
+    });
+  },
+
+  async saveAllCharacters(userKey: string, characters: VaultCharacter[]): Promise<void> {
+    if (!userKey) return;
+    const db = await initUserDB(userKey);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_CHARACTERS, 'readwrite');
+      const store = tx.objectStore(STORE_CHARACTERS);
+
+      const clearReq = store.clear();
+      clearReq.onsuccess = () => {
+        characters.forEach((c) => store.put(c));
       };
 
       tx.oncomplete = () => {
