@@ -195,7 +195,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
             value={localTitle}
             onChange={(e) => setLocalTitle(e.target.value)}
             onBlur={handleTitleBlur}
-            className="font-serif font-bold text-base sm:text-lg text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-blue-400 focus:ring-0 px-2 sm:px-3 py-1.5 min-w-0 flex-1 max-w-lg rounded-md transition-all truncate"
+            className="font-serif font-bold text-base sm:text-lg leading-normal text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-blue-400 focus:ring-0 px-2 sm:px-3 py-1.5 min-w-0 flex-1 max-w-lg rounded-md transition-all truncate"
           />
 
           <div className="hidden sm:block flex-1"></div>

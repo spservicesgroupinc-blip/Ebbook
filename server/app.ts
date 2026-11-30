@@ -952,26 +952,86 @@ Provide exactly 5 distinct, high-potential trends.`;
     }
   });
 
-  // 2. Audio Transcription
+  // 2. Audio Transcription & Book Note Crafting
   router.post("/transcribe", async (req: Request, res: Response) => {
     try {
-      const { base64Audio, mimeType, model } = (req.body || {}) as {
+      const { base64Audio, mimeType, model, mode = "book-note" } = (req.body || {}) as {
         base64Audio?: string;
         mimeType?: string;
         model?: string;
+        mode?: "book-note" | "verbatim";
       };
 
-      if (!base64Audio || !mimeType) {
+      if (typeof base64Audio !== "string" || !base64Audio.trim() || !mimeType) {
         res.status(400).json({ error: "Missing audio data or MIME type." });
         return;
       }
 
+      const cleanedBase64 = base64Audio
+        .trim()
+        .replace(/^data:[^;]+;base64,/i, "")
+        .replace(/\s+/g, "");
+
+      if (!cleanedBase64 || cleanedBase64.length < 32) {
+        res.status(400).json({ error: "Recorded audio clip was empty." });
+        return;
+      }
+
+      if (cleanedBase64.length > 12_000_000) {
+        res.status(413).json({
+          error: "Audio segment is too large to transcribe in one request.",
+        });
+        return;
+      }
+
+      const safeMode: "book-note" | "verbatim" =
+        mode === "verbatim" ? "verbatim" : "book-note";
       const preset = resolveAllowedModel("transcription", model);
       const { format } = mimeToAudioFormat(mimeType);
+
+      const instructionPrompt =
+        safeMode === "book-note"
+          ? `You are an expert literary assistant transcribing an author's voice note for book generation.
+
+CRITICAL ACCURACY & ANTI-HALLUCINATION RULES:
+1. Transcribe ONLY the actual human speech present in the audio.
+2. If the audio is silent, contains only background noise, or has no intelligible human speech, set "noSpeech": true and return empty strings for the other fields. NEVER invent, guess, or output generic filler phrases like "Hey everyone, in this video", "Thank you for watching", or "Subscribe".
+3. NEVER invent characters, plot points, or facts the speaker did not actually say.
+
+OUTPUT TASKS (when speech IS present):
+- "suggestedTitle": A crisp, descriptive 3 to 7 word title summarizing what the author discussed (plain Title Case, no quotes or punctuation at the end).
+- "rawTranscript": A faithful, accurately punctuated verbatim transcript of everything spoken.
+- "cleanedNote": Transform the spoken ideas into a clear, high-signal Book Generation Note ready to feed an outline and manuscript generator:
+  • Remove verbal fillers ("um", "uh", "like", "you know"), false starts, and accidental repetitions.
+  • If the author corrects themselves mid-sentence (e.g., "make him a fox—actually no, a golden retriever"), keep the final intended decision cleanly.
+  • Preserve EVERY specific character name, physical trait, relationship, setting, scene beat, dialogue snippet, theme, target audience, and tone note the author mentioned.
+  • If the note is brief (1-3 sentences), present it as crisp, polished prose. If the note covers multiple story elements, organize cleanly with short headings (only include headings actually discussed, such as **Core Idea**, **Characters & Details**, **Plot & Scenes**, **Tone & Style**).
+
+Return ONLY valid JSON matching this schema (no markdown fences, no commentary):
+{
+  "noSpeech": false,
+  "suggestedTitle": "Short Descriptive Title",
+  "rawTranscript": "Exact punctuated words spoken by the author.",
+  "cleanedNote": "Polished, structured book note capturing every detail the author shared."
+}`
+          : `Transcribe the attached human speech accurately with proper punctuation and paragraphing.
+
+CRITICAL ANTI-HALLUCINATION RULE:
+- Transcribe ONLY actual human speech in the audio.
+- If the audio is silent, muffled, or has no intelligible speech, set "noSpeech": true and return empty strings. NEVER fabricate phrases like "Hey everyone, in this video" or "Thank you for watching".
+
+Return ONLY valid JSON matching this schema (no markdown fences, no commentary):
+{
+  "noSpeech": false,
+  "suggestedTitle": "Short 3 to 7 word descriptive title of the note",
+  "rawTranscript": "Accurate verbatim transcript.",
+  "cleanedNote": "Accurate verbatim transcript."
+}`;
 
       const { data, usedModel } = await openRouterChat(
         {
           model: preset.id,
+          temperature: 0.1,
           messages: [
             {
               role: "user",
@@ -979,32 +1039,182 @@ Provide exactly 5 distinct, high-potential trends.`;
                 {
                   type: "input_audio",
                   input_audio: {
-                    data: base64Audio,
+                    data: cleanedBase64,
                     format,
                   },
                 },
                 {
                   type: "text",
-                  text: "Transcribe the following audio precisely. Return only the transcript text.",
+                  text: instructionPrompt,
                 },
               ],
             },
           ],
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "audio_book_note",
+              strict: true,
+              schema: {
+                type: "object",
+                properties: {
+                  noSpeech: { type: "boolean" },
+                  suggestedTitle: { type: "string" },
+                  rawTranscript: { type: "string" },
+                  cleanedNote: { type: "string" },
+                },
+                required: [
+                  "noSpeech",
+                  "suggestedTitle",
+                  "rawTranscript",
+                  "cleanedNote",
+                ],
+                additionalProperties: false,
+              },
+            },
+          },
         },
         { fallbackModel: "google/gemini-2.5-flash" }
       );
 
-      const text = extractTextFromMessageContent(
+      const rawResponse = extractTextFromMessageContent(
         data?.choices?.[0]?.message?.content
-      );
+      ).trim();
+
+      let noSpeech = false;
+      let suggestedTitle = "";
+      let rawTranscript = "";
+      let cleanedNote = "";
+
+      try {
+        const parsed = parseJsonResponse(rawResponse) as {
+          noSpeech?: boolean;
+          suggestedTitle?: string;
+          rawTranscript?: string;
+          cleanedNote?: string;
+        };
+        noSpeech = Boolean(parsed?.noSpeech);
+        suggestedTitle = String(parsed?.suggestedTitle || "").trim().slice(0, 120);
+        rawTranscript = String(parsed?.rawTranscript || "").trim();
+        cleanedNote = String(parsed?.cleanedNote || "").trim();
+      } catch {
+        // Fallback if provider returned plain text instead of JSON
+        rawTranscript = rawResponse;
+        cleanedNote = rawResponse;
+        noSpeech = !rawResponse;
+      }
+
+      if (!rawTranscript && !cleanedNote) {
+        noSpeech = true;
+      }
+
+      const finalText = noSpeech
+        ? ""
+        : safeMode === "verbatim"
+          ? rawTranscript || cleanedNote
+          : cleanedNote || rawTranscript;
 
       res.json({
-        text: text.trim(),
+        text: finalText,
+        cleanedNote: noSpeech ? "" : cleanedNote || rawTranscript,
+        rawTranscript: noSpeech ? "" : rawTranscript || cleanedNote,
+        suggestedTitle: noSpeech ? "" : suggestedTitle,
+        noSpeech,
         usage: extractUsage(data, usedModel),
       });
     } catch (error: any) {
       console.error("Transcription error:", error);
       const formatted = formatApiError(error, "Failed to transcribe audio.");
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 2a. Synthesize / Polish Raw Transcript into a High-Quality Book Generation Note
+  router.post("/enhance-transcript", async (req: Request, res: Response) => {
+    try {
+      const { rawTranscript, model } = (req.body || {}) as {
+        rawTranscript?: string;
+        model?: string;
+      };
+
+      const cleanedInput = String(rawTranscript || "").trim();
+      if (!cleanedInput) {
+        res.status(400).json({ error: "Missing transcript text to enhance." });
+        return;
+      }
+
+      const boundedTranscript = cleanedInput.slice(0, 60_000);
+      const preset = resolveAllowedModel("editing", model);
+
+      const prompt = `You are an expert book editor converting an author's raw spoken voice transcript into a crisp, high-signal Book Generation Note.
+
+RULES:
+1. Preserve EVERY specific idea, character name, physical description, relationship, setting, scene beat, dialogue line, theme, and tone note from the transcript.
+2. Remove verbal fillers ("um", "uh", "like", "you know"), stutters, and false starts. Resolve mid-thought self-corrections to the author's final decision.
+3. NEVER invent facts, characters, or plot twists that the author did not mention.
+4. For short transcripts (1-3 sentences), produce clean polished prose. For longer brainstorms, organize neatly using short bold headings (only for categories actually discussed, e.g., **Core Premise**, **Characters & Details**, **Plot Beats & Scenes**, **Tone & Style**).
+5. Provide a crisp 3 to 7 word "suggestedTitle" in Title Case summarizing the note (no quotes).
+
+RAW SPOKEN TRANSCRIPT:
+${boundedTranscript}
+
+Return ONLY valid JSON matching this schema:
+{
+  "suggestedTitle": "Short Descriptive Title",
+  "cleanedNote": "Polished, high-signal book note."
+}`;
+
+      const { data, usedModel } = await openRouterChat(
+        {
+          model: preset.id,
+          temperature: 0.2,
+          messages: [{ role: "user", content: prompt }],
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "enhanced_book_note",
+              strict: true,
+              schema: {
+                type: "object",
+                properties: {
+                  suggestedTitle: { type: "string" },
+                  cleanedNote: { type: "string" },
+                },
+                required: ["suggestedTitle", "cleanedNote"],
+                additionalProperties: false,
+              },
+            },
+          },
+        },
+        { fallbackModel: "google/gemini-2.5-flash" }
+      );
+
+      const rawOutput = extractTextFromMessageContent(
+        data?.choices?.[0]?.message?.content
+      ).trim();
+
+      let suggestedTitle = "";
+      let cleanedNote = "";
+
+      try {
+        const parsed = parseJsonResponse(rawOutput) as {
+          suggestedTitle?: string;
+          cleanedNote?: string;
+        };
+        suggestedTitle = String(parsed?.suggestedTitle || "").trim().slice(0, 120);
+        cleanedNote = String(parsed?.cleanedNote || "").trim();
+      } catch {
+        cleanedNote = rawOutput || boundedTranscript;
+      }
+
+      res.json({
+        suggestedTitle,
+        cleanedNote: cleanedNote || boundedTranscript,
+        usage: extractUsage(data, usedModel),
+      });
+    } catch (error: any) {
+      console.error("Enhance transcript error:", error);
+      const formatted = formatApiError(error, "Failed to enhance voice note.");
       res.status(formatted.status).json({ error: formatted.message });
     }
   });

@@ -6,13 +6,19 @@ export enum SourceType {
   IMAGE = 'IMAGE'
 }
 
+export type AudioNoteMode = 'book-note' | 'verbatim';
+
 export interface Source {
   id: string;
   type: SourceType;
   content: string; // Text content or Base64 audio/image string
   mimeType?: string; // For audio/image
   name: string;
-  transcription?: string; // If audio, the transcribed text
+  transcription?: string; // Enhanced book note (or verbatim transcript) used for book generation
+  rawTranscript?: string; // Original verbatim transcript preserved alongside enhanced book note
+  noteMode?: AudioNoteMode;
+  durationSec?: number;
+  transcriptionError?: string;
   isProcessing: boolean;
 }
 

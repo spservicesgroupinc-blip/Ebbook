@@ -1,4 +1,5 @@
 import {
+  AudioNoteMode,
   BookOutline,
   ChapterOutline,
   CharacterBibleEntry,
@@ -220,18 +221,74 @@ export const researchBookTrends = async (
   };
 };
 
+export interface AudioNoteTranscriptionResult {
+  text: string;
+  cleanedNote: string;
+  rawTranscript: string;
+  suggestedTitle: string;
+  noSpeech: boolean;
+}
+
+export const transcribeAudioEnhanced = async (
+  base64Audio: string,
+  mimeType: string,
+  options?: { mode?: AudioNoteMode; modelOverride?: string }
+): Promise<AudioNoteTranscriptionResult> => {
+  const model =
+    options?.modelOverride || ModelPreferencesService.getPreferences().transcription;
+  const mode: AudioNoteMode = options?.mode === 'verbatim' ? 'verbatim' : 'book-note';
+
+  const data = await postAI<{
+    text?: string;
+    cleanedNote?: string;
+    rawTranscript?: string;
+    suggestedTitle?: string;
+    noSpeech?: boolean;
+    usage?: UsagePayload | null;
+  }>('transcribe', { base64Audio, mimeType, model, mode });
+
+  const noSpeech = Boolean(data.noSpeech);
+  const rawTranscript = (data.rawTranscript || data.text || '').trim();
+  const cleanedNote = (data.cleanedNote || data.text || rawTranscript).trim();
+  const text = (data.text || (mode === 'verbatim' ? rawTranscript : cleanedNote)).trim();
+
+  return {
+    text: noSpeech ? '' : text,
+    cleanedNote: noSpeech ? '' : cleanedNote,
+    rawTranscript: noSpeech ? '' : rawTranscript,
+    suggestedTitle: noSpeech ? '' : (data.suggestedTitle || '').trim(),
+    noSpeech: noSpeech || !text,
+  };
+};
+
+export const enhanceTranscriptToBookNote = async (
+  rawTranscript: string,
+  modelOverride?: string
+): Promise<{ suggestedTitle: string; cleanedNote: string }> => {
+  const model =
+    modelOverride || ModelPreferencesService.getPreferences().editing;
+  const data = await postAI<{
+    suggestedTitle?: string;
+    cleanedNote?: string;
+    usage?: UsagePayload | null;
+  }>('enhance-transcript', { rawTranscript, model });
+
+  return {
+    suggestedTitle: (data.suggestedTitle || '').trim(),
+    cleanedNote: (data.cleanedNote || rawTranscript).trim(),
+  };
+};
+
 export const transcribeAudio = async (
   base64Audio: string,
   mimeType: string,
   modelOverride?: string
 ): Promise<string> => {
-  const model =
-    modelOverride || ModelPreferencesService.getPreferences().transcription;
-  const data = await postAI<{ text: string; usage?: UsagePayload | null }>(
-    'transcribe',
-    { base64Audio, mimeType, model }
-  );
-  return data.text || '';
+  const result = await transcribeAudioEnhanced(base64Audio, mimeType, {
+    mode: 'book-note',
+    modelOverride,
+  });
+  return result.text || '';
 };
 
 export const extractCharactersFromNotes = async (
