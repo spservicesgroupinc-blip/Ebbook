@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Smartphone, Share, PlusSquare, MoreVertical, X, CheckCircle2 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface PWAInstallButtonProps {
   variant?: 'header' | 'light' | 'menu-row';
@@ -14,6 +15,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const { isInstallable, isInstalled, isIOS, isAndroid, isInIframe, install } =
     usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+  useBodyScrollLock(showGuide);
 
   // Automatically hide once running as an installed standalone PWA
   if (isInstalled) {
@@ -78,11 +80,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
       {showGuide && (
         <div
-          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in"
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/60 sm:backdrop-blur-sm p-0 sm:p-4 animate-in fade-in"
           onClick={() => setShowGuide(false)}
         >
           <div
-            className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl bg-white p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl border border-slate-200 text-slate-900"
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto scroll-touch rounded-t-2xl sm:rounded-2xl bg-white p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl border border-slate-200 text-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 mb-4">

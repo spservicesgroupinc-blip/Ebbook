@@ -178,7 +178,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
     <div className="min-h-[100dvh] bg-white flex flex-col print:block text-slate-900">
       
       {/* Top Bar */}
-      <div className="border-b border-slate-200 bg-white/95 backdrop-blur-md sticky top-0 z-50 print:hidden no-print pt-safe">
+      <div className="border-b border-slate-200 bg-white md:bg-white/95 md:backdrop-blur-md sticky top-0 z-40 print:hidden no-print pt-safe">
         <div className="h-14 sm:h-16 flex items-center px-2.5 sm:px-4 md:px-6 gap-1.5 sm:gap-2">
           <button 
             onClick={onBack}
@@ -271,8 +271,8 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
         </div>
       </div>
 
-      {/* Main Workspace */}
-      <div className="flex-1 bg-white overflow-y-auto print:overflow-visible scrollbar-hide">
+      {/* Main Workspace — native document scroll prevents nested scroll traps on Android/iOS */}
+      <div className="flex-1 bg-white print:overflow-visible">
         {error && (
             <div className="bg-red-50 border-b border-red-200 p-4 sticky top-0 z-40 flex items-center gap-3 animate-in slide-in-from-top-2">
                 <AlertTriangle className="text-red-600 shrink-0" size={20} />

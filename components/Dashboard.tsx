@@ -52,6 +52,7 @@ import ReactMarkdown from 'react-markdown';
 import { PWAInstallButton } from './PWAInstallButton';
 import { CharacterVaultView } from './CharacterVaultView';
 import { CharacterBuilderModal } from './CharacterBuilderModal';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface DashboardProps {
   projects: BookProject[];
@@ -128,6 +129,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     message: string;
   } | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
+
+  useBodyScrollLock(showCreateSheet || showMenuSheet || showTrends);
 
   useEffect(() => {
     const unsubscribe = PricingService.subscribe((summary) => {
@@ -1040,7 +1043,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       {/* Native Mobile Fixed Bottom Tab Bar */}
       <nav
         aria-label="Primary navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 pb-safe shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
       >
         <div className="grid grid-cols-5 items-center h-16 px-1">
           <button
@@ -1103,11 +1106,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
       {/* Mobile Slide-Up Create Sheet */}
       {showCreateSheet && (
         <div
-          className="md:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end"
+          className="md:hidden fixed inset-0 z-50 bg-slate-900/55 flex items-end"
           onClick={() => setShowCreateSheet(false)}
         >
           <div
-            className="w-full bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 px-5 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+            className="w-full max-h-[85dvh] overflow-y-auto scroll-touch bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 px-5 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-1 mb-4" />
@@ -1217,11 +1220,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
       {/* Mobile Slide-Up Account & Tools Sheet */}
       {showMenuSheet && (
         <div
-          className="md:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end"
+          className="md:hidden fixed inset-0 z-50 bg-slate-900/55 flex items-end"
           onClick={() => setShowMenuSheet(false)}
         >
           <div
-            className="w-full max-h-[85dvh] overflow-y-auto bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 px-5 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+            className="w-full max-h-[85dvh] overflow-y-auto scroll-touch bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 px-5 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-1 mb-4" />
@@ -1376,7 +1379,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       {/* Market Trends Modal */}
       {showTrends && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white w-full max-w-4xl h-[100dvh] sm:h-[85dvh] rounded-none sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border-0 sm:border border-slate-200">
             {/* Modal Header */}
             <div className="bg-blue-950 text-white pt-safe shrink-0">
@@ -1398,7 +1401,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </div>
                 <button
                   onClick={() => setShowTrends(false)}
-                  className="p-2 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center text-blue-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
                   aria-label="Close market trends"
                 >
                   <X size={22} />
@@ -1414,7 +1417,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       setTrendCategory('standard');
                       setTrendData(null);
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
                       trendCategory === 'standard'
                         ? 'bg-white text-blue-950'
                         : 'text-blue-200 hover:text-white'
@@ -1428,7 +1431,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       setTrendCategory('childrens');
                       setTrendData(null);
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                    className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                       trendCategory === 'childrens'
                         ? 'bg-amber-400 text-slate-950'
                         : 'text-blue-200 hover:text-white'
@@ -1442,7 +1445,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
 
             {/* Modal Body */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-[max(2rem,env(safe-area-inset-bottom))] bg-slate-50">
+            <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-4 sm:p-8 pb-[max(2rem,env(safe-area-inset-bottom))] bg-slate-50">
               {!trendData && !isResearching && (
                 <div className="flex flex-col items-center justify-center h-full text-center space-y-6">
                   <div

@@ -20,6 +20,7 @@ import {
   ModelTask,
   getPresetsForTask,
 } from '../services/models';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface ModelSelectorModalProps {
   isOpen: boolean;
@@ -51,6 +52,8 @@ export const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
   );
   const [activeTask, setActiveTask] = useState<ModelTask>('writing');
 
+  useBodyScrollLock(isOpen);
+
   useEffect(() => {
     return ModelPreferencesService.subscribe(setPrefs);
   }, []);
@@ -76,17 +79,17 @@ export const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
   const ActiveIcon = TASK_ICONS[activeTask];
 
   return (
-    <div className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+    <div className="fixed inset-0 z-[70] bg-slate-900/60 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="bg-white w-full max-w-4xl h-[100dvh] sm:h-auto sm:max-h-[88dvh] rounded-none sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border-0 sm:border border-slate-200">
         {/* Header */}
         <div className="bg-blue-950 text-white pt-safe shrink-0">
-          <div className="px-4 sm:px-6 py-4 sm:py-5 flex items-start justify-between gap-2">
+          <div className="px-4 sm:px-6 py-3.5 sm:py-5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
               <div className="p-2 sm:p-2.5 bg-white/10 rounded-xl border border-white/10 text-blue-200 shrink-0">
                 <Sliders size={18} />
               </div>
               <div className="min-w-0">
-                <h2 className="text-lg sm:text-xl font-serif font-bold tracking-tight truncate">
+                <h2 className="text-base sm:text-xl font-serif font-bold tracking-tight truncate">
                   OpenRouter AI Models
                 </h2>
                 <p className="text-blue-200 text-xs mt-0.5 line-clamp-1">
@@ -97,15 +100,16 @@ export const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 onClick={handleReset}
-                className="text-xs font-medium text-blue-200 hover:text-white bg-white/10 hover:bg-white/15 px-2.5 py-2 rounded-lg transition-colors flex items-center gap-1.5"
+                className="min-w-[40px] min-h-[40px] text-xs font-medium text-blue-200 hover:text-white bg-white/10 hover:bg-white/15 px-2.5 rounded-lg transition-colors flex items-center justify-center gap-1.5"
                 title="Reset to Recommended Defaults"
+                aria-label="Reset to Recommended Defaults"
               >
-                <RotateCcw size={13} />
+                <RotateCcw size={14} />
                 <span className="hidden sm:inline">Reset</span>
               </button>
               <button
                 onClick={onClose}
-                className="p-2 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center text-blue-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
                 aria-label="Close modal"
               >
                 <X size={20} />
@@ -114,28 +118,28 @@ export const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
           </div>
         </div>
 
-        {/* Quick Preset Bundles */}
-        <div className="px-4 sm:px-6 py-3 sm:py-4 bg-slate-50 border-b border-slate-200 shrink-0">
+        {/* Quick Preset Bundles — compact horizontal rail on mobile so model list gets maximum height */}
+        <div className="px-4 sm:px-6 py-2.5 sm:py-4 bg-slate-50 border-b border-slate-200 shrink-0">
           <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest text-slate-400 mb-2">
             <Layers size={12} />
             Quick Preset Profiles
           </div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+          <div className="flex md:grid md:grid-cols-4 gap-2 overflow-x-auto no-scrollbar pb-0.5">
             {MODEL_BUNDLES.map((bundle) => {
               const active = isBundleActive(bundle.models);
               return (
                 <button
                   key={bundle.id}
                   onClick={() => handleApplyBundle(bundle.models)}
-                  className={`text-left p-2.5 sm:p-3 rounded-xl border transition-all ${
+                  className={`text-left p-2.5 sm:p-3 rounded-xl border transition-all shrink-0 w-[180px] md:w-auto ${
                     active
                       ? 'bg-blue-50 border-blue-500 ring-1 ring-blue-500 shadow-sm'
                       : 'bg-white border-slate-200 hover:border-blue-300'
                   }`}
                 >
-                  <div className="flex items-center justify-between mb-0.5 sm:mb-1">
+                  <div className="flex items-center justify-between mb-0.5 sm:mb-1 gap-1">
                     <span
-                      className={`text-xs font-bold ${
+                      className={`text-xs font-bold truncate ${
                         active ? 'text-blue-800' : 'text-slate-800'
                       }`}
                     >
@@ -155,7 +159,7 @@ export const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         {/* Body: Task Sidebar + Preset List */}
         <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
           {/* Task Tabs */}
-          <div className="md:w-64 border-b md:border-b-0 md:border-r border-slate-200 bg-white p-2.5 sm:p-3 flex md:flex-col gap-1.5 overflow-x-auto no-scrollbar md:overflow-y-auto shrink-0">
+          <div className="md:w-64 border-b md:border-b-0 md:border-r border-slate-200 bg-white p-2 sm:p-3 flex md:flex-col gap-1.5 overflow-x-auto no-scrollbar md:overflow-y-auto shrink-0">
             {TASK_ORDER.map((task) => {
               const Icon = TASK_ICONS[task];
               const isActive = activeTask === task;
@@ -195,7 +199,7 @@ export const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
           </div>
 
           {/* Model Cards for Active Task */}
-          <div className="flex-1 overflow-y-auto p-5 bg-slate-50/50">
+          <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-4 sm:p-5 bg-slate-50/50">
             <div className="flex items-start gap-3 mb-4">
               <div className="p-2 bg-blue-100 text-blue-700 rounded-lg">
                 <ActiveIcon size={18} />

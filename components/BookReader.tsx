@@ -13,6 +13,7 @@ import {
   stripLeadingDuplicateHeading,
 } from '../services/pdfExporter';
 import { exportBookToDocx } from '../services/docxExporter';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface BookReaderProps {
   projectId?: string;
@@ -116,6 +117,20 @@ export const BookReader: React.FC<BookReaderProps> = ({
   const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useBodyScrollLock(isSidebarOpen && isMobileViewport);
   const [isPlaying, setIsPlaying] = useState(false);
   const [audioLoading, setAudioLoading] = useState(false);
   const [isExportingDocs, setIsExportingDocs] = useState(false);
@@ -388,7 +403,7 @@ export const BookReader: React.FC<BookReaderProps> = ({
         </div>
       )}
 
-      <div className="flex flex-col md:flex-row h-[calc(100dvh-6.75rem)] md:h-[calc(100dvh-7rem)] bg-slate-50 relative overflow-hidden md:rounded-xl md:border md:border-slate-200">
+      <div className="flex flex-col md:flex-row min-h-[calc(100dvh-7rem)] md:h-[calc(100dvh-7rem)] bg-slate-50 relative md:overflow-hidden md:rounded-xl md:border md:border-slate-200">
         
         {/* Sidebar */}
         <div className={`
@@ -451,7 +466,7 @@ export const BookReader: React.FC<BookReaderProps> = ({
               )}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-2">
+          <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-4 space-y-2">
             {chapters.map((chap, idx) => (
               <button
                 key={chap.chapterNumber}
@@ -481,9 +496,9 @@ export const BookReader: React.FC<BookReaderProps> = ({
         </div>
 
         {/* Main Content */}
-        <div className="flex-1 bg-white relative h-full overflow-hidden flex flex-col">
+        <div className="flex-1 min-h-0 bg-white relative md:h-full md:overflow-hidden flex flex-col">
              {/* Mobile/Desktop Toolbar */}
-             <div className="h-14 border-b border-slate-100 flex items-center justify-between px-3 sm:px-4 shrink-0 bg-white/95 backdrop-blur-sm z-20 gap-2">
+             <div className="h-14 border-b border-slate-100 flex items-center justify-between px-3 sm:px-4 shrink-0 bg-white md:bg-white/95 md:backdrop-blur-sm z-20 gap-2">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                    {!isSidebarOpen && (
                       <button onClick={() => setIsSidebarOpen(true)} className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg shrink-0" aria-label="Open Table of Contents">
@@ -553,7 +568,7 @@ export const BookReader: React.FC<BookReaderProps> = ({
              </div>
 
              {/* Content Area */}
-             <div className="flex-1 overflow-y-auto px-4 py-6 sm:p-8 md:p-12 pb-32 pb-safe">
+             <div className="flex-1 min-h-0 md:overflow-y-auto scroll-touch px-4 py-6 sm:p-8 md:p-12 pb-32 pb-safe">
                 {!currentChapter ? (
                   <div className="flex flex-col items-center justify-center h-full py-20 opacity-50">
                      <Loader2 className="animate-spin text-slate-300 mb-4" size={32} />

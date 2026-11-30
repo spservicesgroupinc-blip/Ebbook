@@ -31,6 +31,7 @@ import {
 } from '../services/bookVideoEngine';
 import { generateSpeech } from '../services/ai';
 import { toDataUri } from '../services/kidsPresets';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import {
   CheckCircle2,
   Download,
@@ -92,6 +93,8 @@ export const CartoonMovieStudio: React.FC<CartoonMovieStudioProps> = ({
   onClose,
   onVoiceChange,
 }) => {
+  useBodyScrollLock(true);
+
   const initialScenes = useMemo(() => buildMovieScenesFromProject(project), [project]);
 
   const [scenes, setScenes] = useState<MovieScene[]>(initialScenes);
@@ -709,7 +712,7 @@ export const CartoonMovieStudio: React.FC<CartoonMovieStudioProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 animate-in fade-in"
+      className="fixed inset-0 z-[100] bg-slate-950/80 sm:backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 animate-in fade-in"
       role="dialog"
       aria-modal="true"
       aria-label="Animated Cartoon Movie Studio"
@@ -1012,7 +1015,7 @@ export const CartoonMovieStudio: React.FC<CartoonMovieStudioProps> = ({
 
           {/* Right Director Controls Panel */}
           <aside className="w-full lg:w-[360px] xl:w-[390px] bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col shrink-0 max-h-[42dvh] lg:max-h-none">
-            <div className="flex-1 overflow-y-auto p-5 space-y-6">
+            <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-5 space-y-6 pb-safe">
               {/* 1. Video Format */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">

@@ -37,6 +37,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface CharacterBuilderModalProps {
   initialCharacter?: VaultCharacter | null;
@@ -56,6 +57,8 @@ export const CharacterBuilderModal: React.FC<CharacterBuilderModalProps> = ({
   onSave,
   onClose,
 }) => {
+  useBodyScrollLock(true);
+
   const [draft, setDraft] = useState<VaultCharacter>(() =>
     initialCharacter
       ? {
@@ -416,7 +419,7 @@ export const CharacterBuilderModal: React.FC<CharacterBuilderModalProps> = ({
   const isBusy = isAnalyzingDNA || isGeneratingSheet || isTweakingSheet;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+    <div className="fixed inset-0 z-50 bg-slate-900/60 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
       <div className="bg-white w-full max-w-6xl h-[100dvh] sm:h-[92dvh] rounded-none sm:rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
         {/* Top Bar */}
         <div className="bg-blue-950 text-white px-5 py-4 flex items-center justify-between gap-4 shrink-0 pt-safe">
@@ -431,7 +434,7 @@ export const CharacterBuilderModal: React.FC<CharacterBuilderModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
             aria-label="Close character builder"
           >
             <X size={20} />
@@ -472,7 +475,7 @@ export const CharacterBuilderModal: React.FC<CharacterBuilderModalProps> = ({
         )}
 
         {/* Two-Column Builder Workspace */}
-        <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-touch grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
           {/* Left Column: Identity, Photos/Text Intake, Visual DNA, Outfits */}
           <div className="lg:col-span-7 p-5 sm:p-6 space-y-6 bg-white">
             {/* Locked Notice */}

@@ -14,19 +14,24 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 
-    <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.tailwindcss.com?plugins=typography"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700&family=Merriweather:ital,wght@0,300;0,400;0,700;0,900;1,300;1,400&family=Nunito:ital,wght@0,400;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet" />
     <style>
-      html,
+      html {
+        width: 100%;
+        overflow-x: clip;
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+      }
+
       body {
         width: 100%;
-        max-width: 100%;
-        overflow-x: hidden;
+        min-height: 100dvh;
+        overflow-x: clip;
+        overscroll-behavior-x: none;
         font-family: 'Inter', sans-serif;
-        overscroll-behavior-y: none;
         -webkit-tap-highlight-color: transparent;
       }
 
@@ -58,12 +63,17 @@
         padding-right: env(safe-area-inset-right, 0px);
       }
 
-      /* Eliminate 300ms double-tap delay on touch devices */
+      /* Smooth hardware-accelerated inner scrolling on Android Chrome & iOS Safari */
+      .scroll-touch {
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior-y: contain;
+        touch-action: pan-y;
+      }
+
+      /* Eliminate 300ms double-tap delay on buttons & links without interfering with text selection */
       button,
       a,
-      input,
-      select,
-      textarea {
+      [role="button"] {
         touch-action: manipulation;
       }
 
@@ -88,6 +98,7 @@
       .no-scrollbar {
         -ms-overflow-style: none;
         scrollbar-width: none;
+        touch-action: pan-x;
       }
     </style>
   </head>

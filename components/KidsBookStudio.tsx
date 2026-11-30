@@ -41,6 +41,7 @@ import {
 } from '../services/kidsExport';
 import { Notification } from './Notification';
 import { CartoonMovieStudio } from './CartoonMovieStudio';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import {
   BookOpen,
   CheckCircle2,
@@ -161,6 +162,20 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   const [showTypographyPanel, setShowTypographyPanel] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showMovieStudio, setShowMovieStudio] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useBodyScrollLock(showExportModal || (isSidebarOpen && isMobileViewport));
   const [bandPalettes, setBandPalettes] = useState<Record<string, ImageBandPalette>>({});
 
   // Batch & single art generation state
@@ -1101,7 +1116,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
 
       {/* Export Suite Modal (with KDP Readiness Banner & 1-Click Auto-Pad to 24 Pages) */}
       {showExportModal && (
-        <div className="fixed inset-0 z-[90] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+        <div className="fixed inset-0 z-[90] bg-slate-900/60 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
           <div className="bg-white w-full max-w-xl rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
             <div className="bg-blue-950 text-white px-6 py-4 flex items-center justify-between">
               <div>
@@ -1115,13 +1130,13 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
               <button
                 type="button"
                 onClick={() => setShowExportModal(false)}
-                className="p-1.5 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg"
+                className="p-2 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg min-w-[40px] min-h-[40px] flex items-center justify-center"
               >
                 <X size={20} />
               </button>
             </div>
 
-            <div className="p-6 space-y-5 max-h-[80dvh] overflow-y-auto">
+            <div className="p-6 space-y-5 max-h-[80dvh] overflow-y-auto scroll-touch pb-safe">
               {/* Pre-Export Page Readiness Banner */}
               <div
                 className={`rounded-xl border p-4 space-y-2 ${
@@ -1317,7 +1332,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
       )}
 
       {/* Main Studio Shell */}
-      <div className="flex flex-col md:flex-row h-[calc(100dvh-6.75rem)] md:h-[calc(100dvh-7rem)] bg-slate-50 relative overflow-hidden md:rounded-xl md:border md:border-slate-200">
+      <div className="flex flex-col md:flex-row min-h-[calc(100dvh-7rem)] md:h-[calc(100dvh-7rem)] bg-slate-50 relative md:overflow-hidden md:rounded-xl md:border md:border-slate-200">
         {/* Left Page Thumbnail Rail */}
         <div
           className={`flex-col bg-white border-r border-slate-200 flex-shrink-0 transition-all duration-300 z-[60] md:z-30 ${
@@ -1376,7 +1391,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
           </div>
 
           {/* Page Thumbnails */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-2">
+          <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-3 space-y-2">
             {pages.map((p, idx) => {
               const isSelected = idx === safeIndex;
               return (
@@ -1439,7 +1454,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
         </div>
 
         {/* Main Studio Workspace */}
-        <div className="flex-1 flex flex-col bg-slate-50 h-full overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col bg-slate-50 md:h-full md:overflow-hidden">
           {/* Studio Top Toolbar */}
           <div className="min-h-14 border-b border-slate-200 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 z-20">
             <div className="flex items-center gap-1.5">
@@ -1663,7 +1678,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
           )}
 
           {/* Scrollable Preview & Inspector Canvas */}
-          <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 space-y-6 pb-24">
+          <div className="flex-1 min-h-0 md:overflow-y-auto scroll-touch px-4 py-5 sm:px-6 space-y-6 pb-24 pb-safe">
             {/* Book Spread / Single Preview */}
             {renderPreviewStage()}
 

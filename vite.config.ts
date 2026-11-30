@@ -28,7 +28,7 @@ export default defineConfig({
         theme_color: '#172554',
         background_color: '#f8fafc',
         display: 'standalone',
-        orientation: 'portrait-primary',
+        orientation: 'any',
         start_url: '/',
         scope: '/',
         categories: ['books', 'productivity', 'writing'],

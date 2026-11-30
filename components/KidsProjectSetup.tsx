@@ -7,6 +7,7 @@ import {
   VaultCharacter,
 } from '../types';
 import { SourceInput } from './SourceInput';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import {
   CHILDRENS_AGE_GROUPS,
   CHILDRENS_ART_STYLE_PRESETS,
@@ -100,6 +101,7 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
   const [generatingSheetId, setGeneratingSheetId] = useState<string | null>(null);
   const [sheetStatusLabel, setSheetStatusLabel] = useState<string>('Drawing...');
   const [showVaultPicker, setShowVaultPicker] = useState(false);
+  useBodyScrollLock(showVaultPicker);
   const [pickerOutfitMap, setPickerOutfitMap] = useState<Record<string, string>>({});
   const [savedToVaultNoticeId, setSavedToVaultNoticeId] = useState<string | null>(null);
   const uploadInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -1082,7 +1084,7 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
 
       {/* Character Vault Picker Modal */}
       {showVaultPicker && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
           <div className="bg-white w-full max-w-4xl max-h-[90dvh] rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
             <div className="bg-blue-950 text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0">
               <div>
@@ -1096,14 +1098,14 @@ export const KidsProjectSetup: React.FC<KidsProjectSetupProps> = ({
               <button
                 type="button"
                 onClick={() => setShowVaultPicker(false)}
-                className="p-2 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 text-blue-200 hover:text-white hover:bg-white/10 rounded-lg shrink-0"
                 aria-label="Close character vault picker"
               >
                 <X size={20} />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 bg-slate-50">
+            <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-5 bg-slate-50 pb-safe">
               {sortedVaultCharacters.length === 0 ? (
                 <div className="text-center py-12 px-4 bg-white rounded-xl border border-dashed border-slate-300">
                   <Users size={28} className="mx-auto text-slate-300 mb-3" />

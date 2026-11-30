@@ -28,6 +28,7 @@ import {
   prepareAudioForTranscription,
   formatAudioDuration,
 } from '../services/audioRecorder';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface SourceInputProps {
   sources: Source[];
@@ -124,6 +125,7 @@ export const SourceInput: React.FC<SourceInputProps> = ({ sources, onUpdate }) =
 
   // Recording Studio State
   const [isRecording, setIsRecording] = useState(false);
+  useBodyScrollLock(isRecording);
   const [isPaused, setIsPaused] = useState(false);
   const [canPause, setCanPause] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
@@ -1133,8 +1135,8 @@ export const SourceInput: React.FC<SourceInputProps> = ({ sources, onUpdate }) =
 
       {/* Voice Recording Studio Modal */}
       {isRecording && (
-        <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-200 overflow-hidden">
+        <div className="fixed inset-0 bg-slate-900/65 sm:backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[92dvh] overflow-y-auto scroll-touch border border-slate-200">
             {/* Header */}
             <div className="px-6 pt-6 pb-4 border-b border-slate-100 flex items-center justify-between gap-3">
               <div>
