@@ -51,9 +51,9 @@ interface KidsProjectEditorProps {
 }
 
 const KIDS_STEPS = [
-  { id: 0, title: 'Story & Characters', icon: Sparkles },
-  { id: 1, title: 'Storyboard & Cover', icon: BookOpen },
-  { id: 2, title: 'Illustrated Studio', icon: Palette },
+  { id: 0, title: 'Story & Characters', shortTitle: 'Story', icon: Sparkles },
+  { id: 1, title: 'Storyboard & Cover', shortTitle: 'Board', icon: BookOpen },
+  { id: 2, title: 'Illustrated Studio', shortTitle: 'Studio', icon: Palette },
 ];
 
 const generateId = () => {
@@ -254,15 +254,15 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
     <div className="min-h-[100dvh] bg-white flex flex-col text-slate-900">
       {/* Top Bar */}
       <div className="border-b border-slate-200 bg-white/95 backdrop-blur-md sticky top-0 z-50 pt-safe">
-        <div className="h-14 sm:h-16 flex items-center px-3 sm:px-4 md:px-6 gap-1.5 sm:gap-2">
+        <div className="h-14 sm:h-16 flex items-center px-2.5 sm:px-4 md:px-6 gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={onBack}
-            className="p-2 -ml-1 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors flex items-center gap-1 text-sm font-medium group shrink-0"
+            className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-2 -ml-0.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-xl sm:rounded-lg transition-colors flex items-center justify-center gap-1 text-sm font-medium group shrink-0"
             aria-label="Back to Library"
           >
             <ChevronLeft
-              size={20}
+              size={21}
               className="group-hover:-translate-x-0.5 transition-transform"
             />
             <span className="hidden sm:inline">Library</span>
@@ -270,8 +270,8 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
 
           <div className="h-5 w-px bg-slate-200 mx-0.5 sm:mx-2 shrink-0" />
 
-          <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold uppercase tracking-wider shrink-0">
-            <Palette size={11} />
+          <span className="hidden lg:inline-flex items-center gap-1 text-amber-800 text-xs font-semibold shrink-0">
+            <Palette size={13} />
             Children&apos;s Book
           </span>
 
@@ -279,7 +279,7 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
             value={localTitle}
             onChange={(e) => setLocalTitle(e.target.value)}
             onBlur={handleTitleBlur}
-            className="font-serif font-bold text-base sm:text-lg text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-blue-400 focus:ring-0 px-2 sm:px-3 py-1.5 min-w-0 flex-1 max-w-lg rounded-md transition-all truncate"
+            className="font-serif font-bold text-base sm:text-lg leading-normal text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-blue-400 focus:ring-0 px-2 sm:px-3 py-1.5 min-w-0 flex-1 max-w-lg rounded-md transition-all truncate"
           />
 
           <div className="hidden sm:block flex-1" />
@@ -288,10 +288,11 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
             <button
               type="button"
               onClick={onOpenModels}
-              className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 transition-all shrink-0"
+              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 flex items-center justify-center gap-1.5 text-xs font-medium sm:px-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 transition-all shrink-0"
               title="Configure OpenRouter AI Models"
+              aria-label="Configure OpenRouter AI Models"
             >
-              <Sliders size={15} className="text-blue-600" />
+              <Sliders size={16} className="text-blue-600" />
               <span className="hidden sm:inline max-w-[140px] truncate">
                 {activeWritingPreset.name}
               </span>
@@ -345,7 +346,7 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
         </div>
 
         {/* Mobile Step Switcher Bar */}
-        <div className="md:hidden grid grid-cols-3 gap-1 px-3 pb-2.5 pt-0.5 bg-white">
+        <div className="md:hidden grid grid-cols-3 gap-1.5 px-3 pb-2.5 pt-0.5 bg-white">
           {KIDS_STEPS.map((step, idx) => {
             const isActive = project.currentStep === step.id;
             const isCompleted = project.currentStep > step.id;
@@ -360,9 +361,9 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
                 type="button"
                 onClick={() => canClick && navigateStep(step.id)}
                 disabled={!canClick}
-                className={`flex items-center justify-center gap-1 text-[11px] font-semibold py-2 px-1.5 rounded-lg border transition-all ${
+                className={`min-h-[40px] flex items-center justify-center gap-1.5 text-xs font-semibold px-2 rounded-xl border transition-all whitespace-nowrap ${
                   isActive
-                    ? 'bg-blue-50 text-blue-800 border-blue-200 shadow-xs'
+                    ? 'bg-blue-50 text-blue-800 border-blue-200'
                     : canClick
                       ? 'bg-slate-50 text-slate-600 border-slate-200/80'
                       : 'bg-slate-50/50 text-slate-300 border-transparent cursor-not-allowed'
@@ -381,7 +382,7 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
                     idx + 1
                   )}
                 </span>
-                <span className="truncate">{step.title}</span>
+                <span className="truncate">{step.shortTitle}</span>
               </button>
             );
           })}

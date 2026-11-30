@@ -179,13 +179,13 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
       
       {/* Top Bar */}
       <div className="border-b border-slate-200 bg-white/95 backdrop-blur-md sticky top-0 z-50 print:hidden no-print pt-safe">
-        <div className="h-14 sm:h-16 flex items-center px-3 sm:px-4 md:px-6 gap-1.5 sm:gap-2">
+        <div className="h-14 sm:h-16 flex items-center px-2.5 sm:px-4 md:px-6 gap-1.5 sm:gap-2">
           <button 
             onClick={onBack}
-            className="p-2 -ml-1 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors flex items-center gap-1 text-sm font-medium group shrink-0"
+            className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-2 -ml-0.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-xl sm:rounded-lg transition-colors flex items-center justify-center gap-1 text-sm font-medium group shrink-0"
             aria-label="Back to Library"
           >
-            <ChevronLeft size={20} className="group-hover:-translate-x-0.5 transition-transform" />
+            <ChevronLeft size={21} className="group-hover:-translate-x-0.5 transition-transform" />
             <span className="hidden sm:inline">Library</span>
           </button>
           
@@ -203,11 +203,11 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
           {onOpenModels && (
             <button
               onClick={onOpenModels}
-              className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 transition-all shrink-0"
+              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 flex items-center justify-center gap-1.5 text-xs font-medium sm:px-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 transition-all shrink-0"
               title="Configure OpenRouter AI Models"
               aria-label="Configure OpenRouter AI Models"
             >
-              <Sliders size={15} className="text-blue-600" />
+              <Sliders size={16} className="text-blue-600" />
               <span className="hidden sm:inline max-w-[140px] truncate">{activeWritingPreset.name}</span>
             </button>
           )}
@@ -225,7 +225,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
                      key={step.id}
                      onClick={() => canClick && navigateStep(step.id)}
                      disabled={!canClick}
-                     className={`flex items-center gap-2 text-xs font-medium px-3 py-1.5 rounded-md transition-all ${
+                     className={`flex items-center gap-2 text-xs font-medium px-3 py-1.5 rounded-md transition-all whitespace-nowrap ${
                        isActive ? 'bg-white text-blue-700 shadow-sm border border-slate-200' : 
                        (canClick || isCompleted) ? 'text-blue-600 hover:bg-blue-50' : 'text-slate-400 cursor-not-allowed'
                      }`}
@@ -241,7 +241,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
         </div>
 
         {/* Mobile Step Switcher Bar */}
-        <div className="md:hidden grid grid-cols-3 gap-1 px-3 pb-2.5 pt-0.5 bg-white">
+        <div className="md:hidden grid grid-cols-3 gap-1.5 px-3 pb-2.5 pt-0.5 bg-white">
           {STEPS.map((step, idx) => {
             const isActive = project.currentStep === step.id;
             const isCompleted = project.currentStep > step.id;
@@ -253,9 +253,9 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
                 key={step.id}
                 onClick={() => canClick && navigateStep(step.id)}
                 disabled={!canClick}
-                className={`flex items-center justify-center gap-1.5 text-xs font-semibold py-2 px-2 rounded-lg border transition-all ${
+                className={`min-h-[40px] flex items-center justify-center gap-1.5 text-xs font-semibold px-2 rounded-xl border transition-all whitespace-nowrap ${
                   isActive
-                    ? 'bg-blue-50 text-blue-800 border-blue-200 shadow-xs'
+                    ? 'bg-blue-50 text-blue-800 border-blue-200'
                     : canClick
                       ? 'bg-slate-50 text-slate-600 border-slate-200/80'
                       : 'bg-slate-50/50 text-slate-300 border-transparent cursor-not-allowed'

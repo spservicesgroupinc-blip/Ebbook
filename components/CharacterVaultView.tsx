@@ -64,14 +64,14 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
     <div className="space-y-6">
       {/* Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center bg-white border border-slate-200 rounded-lg p-1">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 min-w-0">
+          <div className="grid grid-cols-3 sm:inline-flex items-center bg-slate-200/70 sm:bg-white sm:border sm:border-slate-200 rounded-xl sm:rounded-lg p-1">
             <button
               type="button"
               onClick={() => setStatusFilter('all')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg sm:rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
                 statusFilter === 'all'
-                  ? 'bg-blue-950 text-white'
+                  ? 'bg-white sm:bg-blue-950 text-slate-900 sm:text-white shadow-xs sm:shadow-none'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -80,9 +80,9 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
             <button
               type="button"
               onClick={() => setStatusFilter('locked')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg sm:rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
                 statusFilter === 'locked'
-                  ? 'bg-blue-950 text-white'
+                  ? 'bg-white sm:bg-blue-950 text-slate-900 sm:text-white shadow-xs sm:shadow-none'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -91,9 +91,9 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
             <button
               type="button"
               onClick={() => setStatusFilter('draft')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg sm:rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
                 statusFilter === 'draft'
-                  ? 'bg-blue-950 text-white'
+                  ? 'bg-white sm:bg-blue-950 text-slate-900 sm:text-white shadow-xs sm:shadow-none'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -102,9 +102,9 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
           </div>
 
           {characters.length > 0 && (
-            <div className="relative">
+            <div className="relative w-full sm:w-56">
               <Search
-                size={14}
+                size={15}
                 className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
               />
               <input
@@ -112,7 +112,7 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter by name or series..."
-                className="h-9 pl-8 pr-3 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-blue-400 outline-none w-52"
+                className="min-h-[42px] sm:h-9 sm:min-h-0 pl-9 pr-3 bg-white border border-slate-200 rounded-xl sm:rounded-lg text-sm sm:text-xs text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-blue-400 outline-none w-full"
               />
             </div>
           )}
@@ -121,9 +121,9 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
         <button
           type="button"
           onClick={onCreateNew}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold transition-colors shadow-xs whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] sm:min-h-0 sm:py-2 rounded-xl sm:rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm sm:text-xs font-semibold transition-colors shadow-xs whitespace-nowrap shrink-0 w-full sm:w-auto"
         >
-          <Plus size={15} />
+          <Plus size={16} />
           New Character
         </button>
       </div>

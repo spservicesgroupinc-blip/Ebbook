@@ -1,5 +1,5 @@
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookProject,
   CloudExportCategory,
@@ -15,6 +15,7 @@ import {
   Download,
   FileDown,
   BookCopy,
+  BookOpen,
   Layers,
   Feather,
   Loader2,
@@ -36,10 +37,14 @@ import {
   Film,
   Image as ImageIcon,
   FolderArchive,
+  Menu,
+  Coins,
+  ChevronRight,
 } from 'lucide-react';
 import { researchBookTrends, TrendResult } from '../services/ai';
 import { CloudService, getUserDefaultAuthorName } from '../services/cloud';
 import { ModelPreferencesService } from '../services/models';
+import { PricingService, CostSummary } from '../services/pricing';
 import { exportBookToDocx } from '../services/docxExporter';
 import { exportKidsBookToDocx } from '../services/kidsExport';
 import { getTrimSpec } from '../services/kidsPresets';
@@ -111,11 +116,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [trendData, setTrendData] = useState<TrendResult | null>(null);
   const [exportingDocxId, setExportingDocxId] = useState<string | null>(null);
+  const [showCreateSheet, setShowCreateSheet] = useState(false);
+  const [showMenuSheet, setShowMenuSheet] = useState(false);
+  const [costs, setCosts] = useState<CostSummary>({
+    sessionCost: 0,
+    totalCost: 0,
+    totalTokens: 0,
+  });
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const unsubscribe = PricingService.subscribe((summary) => {
+      setCosts({ ...summary });
+    });
+    return unsubscribe;
+  }, []);
+
+  const formatUsd = (cost: number) =>
+    new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 4,
+    }).format(cost);
+
+  const formatTokenCount = (num: number) => {
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+    if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+    return num.toString();
+  };
 
   const formatFileSize = (bytes?: number) => {
     if (!bytes || bytes <= 0) return '';
@@ -338,22 +370,39 @@ export const Dashboard: React.FC<DashboardProps> = ({
     });
   };
 
+  const isLibraryTab =
+    libraryFilter === 'all' ||
+    libraryFilter === 'standard' ||
+    libraryFilter === 'childrens';
+
   return (
-    <div className="min-h-[100dvh] bg-slate-50 text-slate-900 pb-20 pb-safe">
+    <div className="min-h-[100dvh] bg-slate-50 text-slate-900 pb-mobile-nav md:pb-20">
+      {/* Shared hidden JSON import input (works from both desktop toolbar & mobile sheets) */}
+      {onImportProject && (
+        <input
+          ref={importInputRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={handleImportJson}
+        />
+      )}
+
       {/* Header */}
-      <div className="bg-blue-950 border-b border-blue-900 text-white shadow-md pt-safe sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-12 min-h-[4rem] sm:min-h-[5rem] py-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink">
-            <div className="bg-white/10 text-blue-100 p-2 rounded-lg backdrop-blur-sm border border-white/10 shrink-0">
+      <header className="bg-blue-950 border-b border-blue-900 text-white shadow-sm pt-safe sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-12 h-14 md:h-[4.5rem] flex items-center justify-between gap-3">
+          {/* Brand Zone — always spacious and never overlapped */}
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+            <div className="bg-white/10 text-blue-100 p-2 rounded-lg border border-white/10 shrink-0">
               <Feather size={18} strokeWidth={2} />
             </div>
             <div className="min-w-0">
-              <h1 className="font-serif text-xl sm:text-2xl font-bold tracking-tight leading-none">
+              <h1 className="font-serif text-xl md:text-2xl font-bold tracking-tight leading-none whitespace-nowrap">
                 Lore
               </h1>
               {user && (
                 <p
-                  className="text-[11px] text-blue-200/90 font-medium truncate max-w-[120px] sm:max-w-[200px] mt-0.5"
+                  className="hidden sm:block text-[11px] text-blue-200/90 font-medium truncate max-w-[180px] mt-0.5"
                   title={`Signed in as ${user.fullName || user.username} (@${user.username})`}
                 >
                   {user.fullName || user.penName || user.username}
@@ -361,7 +410,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
               )}
             </div>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+
+          {/* Mobile Compact Header Actions (2 spacious 44x44 touch targets — zero collision) */}
+          <div className="flex md:hidden items-center gap-1 shrink-0">
+            {user && (
+              <button
+                type="button"
+                onClick={handleCloudSync}
+                disabled={isSyncing}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-blue-100 hover:bg-white/10 active:bg-white/15 transition-colors"
+                title="Sync to Google Drive"
+                aria-label="Sync to Google Drive"
+              >
+                {isSyncing ? (
+                  <Loader2 size={20} className="animate-spin text-blue-200" />
+                ) : (
+                  <Cloud size={20} />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowMenuSheet(true)}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-blue-100 hover:bg-white/10 active:bg-white/15 transition-colors"
+              title="Account & Settings"
+              aria-label="Open menu and settings"
+            >
+              <Menu size={22} />
+            </button>
+          </div>
+
+          {/* Desktop Toolbar */}
+          <div className="hidden md:flex items-center gap-2 shrink-0">
             <PWAInstallButton variant="header" />
 
             {user && (
@@ -369,31 +449,31 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   onClick={handleCloudSync}
                   disabled={isSyncing}
-                  className="bg-blue-900/50 hover:bg-blue-800 text-blue-100 border border-blue-800 p-2.5 sm:px-3 sm:py-2.5 rounded-lg font-medium text-xs flex items-center gap-2 transition-all"
+                  className="bg-blue-900/50 hover:bg-blue-800 text-blue-100 border border-blue-800 px-3 py-2 rounded-lg font-medium text-xs flex items-center gap-2 transition-colors whitespace-nowrap"
                   title="Sync to Drive"
                   aria-label="Sync to Drive"
                 >
-                  <Cloud size={16} className={isSyncing ? 'animate-bounce' : ''} />
+                  <Cloud size={16} className={isSyncing ? 'animate-spin' : ''} />
                   <span className="hidden lg:inline">
                     {isSyncing ? 'Syncing...' : 'Sync'}
                   </span>
                 </button>
                 <button
                   onClick={onLogout}
-                  className="bg-blue-900/50 hover:bg-red-900/50 text-blue-100 hover:text-red-100 border border-blue-800 hover:border-red-800 p-2.5 rounded-lg transition-all"
+                  className="bg-blue-900/50 hover:bg-red-900/50 text-blue-100 hover:text-red-100 border border-blue-800 hover:border-red-800 p-2 rounded-lg transition-colors"
                   title="Logout"
                   aria-label="Logout"
                 >
                   <LogOut size={16} />
                 </button>
-                <div className="hidden sm:block h-6 w-px bg-blue-800 mx-0.5" />
+                <div className="h-6 w-px bg-blue-800 mx-0.5" />
               </>
             )}
 
             {onOpenModels && (
               <button
                 onClick={onOpenModels}
-                className="bg-blue-900/50 hover:bg-blue-800 text-blue-100 border border-blue-800 p-2.5 sm:px-3 sm:py-2.5 rounded-lg font-medium text-sm flex items-center gap-2 transition-all"
+                className="bg-blue-900/50 hover:bg-blue-800 text-blue-100 border border-blue-800 px-3 py-2 rounded-lg font-medium text-xs flex items-center gap-2 transition-colors whitespace-nowrap"
                 title="Choose OpenRouter AI Models"
                 aria-label="Choose OpenRouter AI Models"
               >
@@ -404,7 +484,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
             <button
               onClick={() => setShowTrends(true)}
-              className="bg-blue-900/50 hover:bg-blue-800 text-blue-100 border border-blue-800 p-2.5 sm:px-3 sm:py-2.5 rounded-lg font-medium text-sm flex items-center gap-2 transition-all"
+              className="bg-blue-900/50 hover:bg-blue-800 text-blue-100 border border-blue-800 px-3 py-2 rounded-lg font-medium text-xs flex items-center gap-2 transition-colors whitespace-nowrap"
               title="Market Trends"
               aria-label="Market Trends"
             >
@@ -414,55 +494,93 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
             <button
               onClick={onCreateChildrensProject}
-              className="bg-amber-500 hover:bg-amber-400 text-slate-950 px-2.5 py-2.5 sm:px-3.5 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm flex items-center gap-1.5 transition-all shadow-md"
+              className="bg-amber-500 hover:bg-amber-400 text-slate-950 px-3.5 py-2 rounded-lg font-bold text-xs flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap"
               title="New Children's Illustrated Book"
             >
               <Palette size={15} />
-              <span className="hidden md:inline">New Children&apos;s Book</span>
-              <span className="md:hidden">Kids</span>
+              <span>New Children&apos;s Book</span>
             </button>
 
             <button
               onClick={onCreateProject}
-              className="bg-blue-600 hover:bg-blue-500 text-white px-2.5 py-2.5 sm:px-4 sm:py-2.5 rounded-lg font-medium text-xs sm:text-sm flex items-center gap-1.5 transition-all shadow-lg shadow-blue-900/20 hover:shadow-blue-600/20"
+              className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap"
             >
               <Plus size={16} />
-              <span className="hidden md:inline">New Manuscript</span>
-              <span className="md:hidden">Book</span>
+              <span>New Manuscript</span>
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Projects List */}
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-12 py-6 sm:py-10">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 sm:mb-8">
-          <div className="flex items-baseline gap-3">
+      {/* Main Content */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 md:px-12 py-5 md:py-10">
+        {/* Section Title & Filter Controls */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5 mb-5 md:mb-8">
+          <div className="flex items-baseline justify-between md:justify-start gap-3">
             <h2 className="text-xl sm:text-2xl font-serif font-bold text-slate-900">
               {libraryFilter === 'characters'
                 ? 'Character Vault'
                 : libraryFilter === 'exports'
-                  ? 'Drive Saved Exports'
+                  ? 'Saved Exports'
                   : 'My Library'}
             </h2>
             <span className="text-xs sm:text-sm text-slate-500 font-medium tabular-nums">
               {libraryFilter === 'characters'
-                ? `${vaultCharacters.length} ${vaultCharacters.length === 1 ? 'Character' : 'Characters'}`
+                ? `${vaultCharacters.length} ${vaultCharacters.length === 1 ? 'character' : 'characters'}`
                 : libraryFilter === 'exports'
-                  ? `${cloudExports.length} ${cloudExports.length === 1 ? 'File' : 'Files'}`
-                  : `${filteredProjects.length} ${filteredProjects.length === 1 ? 'Project' : 'Projects'}`}
+                  ? `${cloudExports.length} ${cloudExports.length === 1 ? 'file' : 'files'}`
+                  : `${filteredProjects.length} ${filteredProjects.length === 1 ? 'project' : 'projects'}`}
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Library Tabs */}
-            <div className="inline-flex flex-wrap items-center bg-white border border-slate-200 rounded-xl p-1 shadow-xs">
+          {/* Mobile Single-Line Sub-Filter (only on Library view — never wraps to multiple lines) */}
+          {isLibraryTab && (
+            <div className="md:hidden grid grid-cols-3 gap-1 bg-slate-200/70 p-1 rounded-xl">
               <button
                 type="button"
                 onClick={() => setLibraryFilter('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                className={`min-h-[38px] px-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap tabular-nums ${
                   libraryFilter === 'all'
-                    ? 'bg-blue-950 text-white shadow-xs'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                All ({projects.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setLibraryFilter('standard')}
+                className={`min-h-[38px] px-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap tabular-nums ${
+                  libraryFilter === 'standard'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                Books ({standardCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setLibraryFilter('childrens')}
+                className={`min-h-[38px] px-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap tabular-nums ${
+                  libraryFilter === 'childrens'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                Kids ({kidsCount})
+              </button>
+            </div>
+          )}
+
+          {/* Desktop Single-Row Tab Bar + Import */}
+          <div className="hidden md:flex items-center gap-2 min-w-0">
+            <div className="inline-flex items-center bg-white border border-slate-200 rounded-xl p-1 overflow-x-auto no-scrollbar max-w-full">
+              <button
+                type="button"
+                onClick={() => setLibraryFilter('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap tabular-nums shrink-0 ${
+                  libraryFilter === 'all'
+                    ? 'bg-blue-950 text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -471,9 +589,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setLibraryFilter('standard')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap tabular-nums shrink-0 ${
                   libraryFilter === 'standard'
-                    ? 'bg-blue-950 text-white shadow-xs'
+                    ? 'bg-blue-950 text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -482,9 +600,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setLibraryFilter('childrens')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap tabular-nums shrink-0 ${
                   libraryFilter === 'childrens'
-                    ? 'bg-amber-500 text-slate-950 shadow-xs'
+                    ? 'bg-amber-500 text-slate-950'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -494,9 +612,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setLibraryFilter('characters')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap tabular-nums shrink-0 ${
                   libraryFilter === 'characters'
-                    ? 'bg-blue-950 text-white shadow-xs'
+                    ? 'bg-blue-950 text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -506,9 +624,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setLibraryFilter('exports')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap tabular-nums shrink-0 ${
                   libraryFilter === 'exports'
-                    ? 'bg-blue-950 text-white shadow-xs'
+                    ? 'bg-blue-950 text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -517,25 +635,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </button>
             </div>
 
-            {onImportProject && libraryFilter !== 'characters' && libraryFilter !== 'exports' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => importInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-blue-300 hover:text-blue-700 text-slate-600 rounded-xl text-xs font-semibold transition-colors shadow-xs"
-                  title="Import Lore JSON Backup"
-                >
-                  <Upload size={13} />
-                  <span className="hidden sm:inline">Import JSON</span>
-                </button>
-                <input
-                  ref={importInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={handleImportJson}
-                />
-              </>
+            {onImportProject && isLibraryTab && (
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-blue-300 hover:text-blue-700 text-slate-600 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                title="Import Lore JSON Backup"
+              >
+                <Upload size={13} />
+                <span>Import JSON</span>
+              </button>
             )}
           </div>
         </div>
@@ -571,8 +680,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
           />
         ) : libraryFilter === 'exports' ? (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-xs">
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white border border-slate-200 rounded-2xl p-3">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                 {(
                   [
                     { id: 'all', label: 'All Files' },
@@ -587,7 +696,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     key={cat.id}
                     type="button"
                     onClick={() => setExportCategoryFilter(cat.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       exportCategoryFilter === cat.id
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
@@ -601,9 +710,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 type="button"
                 onClick={handleCloudSync}
                 disabled={isSyncing}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:border-blue-300 hover:text-blue-700 text-slate-600 text-xs font-semibold transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 hover:border-blue-300 hover:text-blue-700 text-slate-600 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
               >
-                <Cloud size={13} className={isSyncing ? 'animate-bounce' : ''} />
+                <Cloud size={13} className={isSyncing ? 'animate-spin' : ''} />
                 {isSyncing ? 'Refreshing...' : 'Refresh from Drive'}
               </button>
             </div>
@@ -752,7 +861,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5">
             {filteredProjects.map((project) => {
               const isGenerating = generatingProjectId === project.id;
               const isKids = project.bookType === 'childrens';
@@ -774,115 +883,106 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 ? Boolean(project.outline || kidsPages.length > 0)
                 : Boolean(project.outline);
 
+              const statusLabel = isKids
+                ? "Children's Book"
+                : isGenerating
+                  ? 'Writing Now'
+                  : project.outline
+                    ? 'In Progress'
+                    : 'Drafting';
+
+              const progressLabel = isKids
+                ? kidsPages.length > 0
+                  ? `${kidsPages.length} Story Pages`
+                  : 'Character & Story Setup'
+                : project.outline
+                  ? `${project.outline.chapters.length} Chapters`
+                  : 'Source Gathering';
+
               return (
                 <div
                   key={project.id}
                   onClick={() => onSelectProject(project)}
-                  className={`group bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-xl hover:shadow-blue-900/5 hover:border-blue-200 transition-all cursor-pointer flex flex-col min-h-[15rem] sm:h-72 relative overflow-hidden ${
+                  className={`group bg-white rounded-2xl border border-slate-200 hover:border-blue-300 active:scale-[0.995] transition-all cursor-pointer flex flex-col sm:min-h-[14.5rem] relative overflow-hidden ${
                     isGenerating ? 'ring-2 ring-blue-500 ring-offset-2' : ''
                   }`}
                 >
-                  <div
-                    className={`absolute top-0 left-0 w-full h-1.5 opacity-0 group-hover:opacity-100 transition-opacity ${
-                      isKids
-                        ? 'bg-gradient-to-r from-amber-500 to-orange-400'
-                        : 'bg-gradient-to-r from-blue-600 to-blue-400'
-                    }`}
-                  />
-
-                  <div className="p-5 sm:p-7 flex-1 flex flex-col relative z-10">
-                    <span className="font-serif text-8xl text-slate-50 font-bold absolute -bottom-4 -right-4 select-none group-hover:text-blue-50 transition-colors duration-300 -z-10">
-                      {(project.title || 'L').charAt(0).toUpperCase()}
-                    </span>
-
-                    <div className="relative">
-                      <div className="flex items-center justify-between gap-2 mb-3">
-                        <div
-                          className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${
-                            isKids ? 'text-amber-700' : 'text-blue-600'
+                  <div className="p-4 sm:p-6 flex-1 flex flex-col">
+                    {/* Clean unboxed editorial metadata line */}
+                    <div className="flex items-center justify-between gap-2 text-xs mb-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`font-semibold truncate ${
+                            isKids ? 'text-amber-700' : 'text-blue-700'
                           }`}
                         >
-                          <div
-                            className={`w-2 h-2 rounded-full ${
-                              isGenerating
-                                ? 'bg-blue-500 animate-pulse'
-                                : isKids
-                                  ? 'bg-amber-500'
-                                  : 'bg-blue-500'
-                            }`}
-                          />
-                          {isKids
-                            ? "Children's Book"
-                            : isGenerating
-                              ? 'Writing Now...'
-                              : project.outline
-                                ? 'In Progress'
-                                : 'Drafting'}
-                        </div>
+                          {statusLabel}
+                        </span>
                         {project.seriesId && (
-                          <div className="flex items-center gap-1 text-[10px] text-purple-600 font-bold uppercase tracking-wider bg-purple-50 px-2 py-0.5 rounded-full border border-purple-100">
-                            <Layers size={10} />
-                            {project.seriesIndex
-                              ? `Vol. ${project.seriesIndex}`
-                              : 'Series'}
-                          </div>
-                        )}
-                      </div>
-
-                      <h3 className="font-serif font-bold text-xl text-slate-900 mb-2.5 line-clamp-2 leading-tight group-hover:text-blue-700 transition-colors">
-                        {project.title}
-                      </h3>
-
-                      {isKids && kidsTrim && (
-                        <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/80">
-                            {kidsTrim.shortLabel} · Ages {kidsAge}
-                          </span>
-                          {kidsPages.length > 0 && (
-                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70">
-                              {kidsIllustrated}/{kidsPages.length} illustrated
-                            </span>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-2 text-xs text-slate-400 font-medium">
-                        {isGenerating ? (
-                          <div className="text-blue-600 flex items-center gap-1">
-                            <Loader2 size={12} className="animate-spin" />{' '}
-                            Auto-Saving...
-                          </div>
-                        ) : (
                           <>
-                            <Clock size={12} />
-                            Edited {formatDate(project.lastModified)}
+                            <span className="text-slate-300" aria-hidden="true">·</span>
+                            <span className="text-purple-700 font-medium whitespace-nowrap">
+                              {project.seriesIndex ? `Vol. ${project.seriesIndex}` : 'Series'}
+                            </span>
                           </>
                         )}
                       </div>
+                      <ChevronRight
+                        size={16}
+                        className="text-slate-300 group-hover:text-blue-600 transition-colors shrink-0 md:hidden"
+                      />
+                    </div>
+
+                    <h3 className="font-serif font-bold text-lg sm:text-xl text-slate-900 mb-2 line-clamp-2 leading-snug group-hover:text-blue-700 transition-colors">
+                      {project.title}
+                    </h3>
+
+                    {isKids && kidsTrim && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mb-2 tabular-nums">
+                        <span>{kidsTrim.shortLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>Ages {kidsAge}</span>
+                        {kidsPages.length > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-blue-700 font-medium">
+                              {kidsIllustrated}/{kidsPages.length} illustrated
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-auto pt-1 tabular-nums">
+                      {isGenerating ? (
+                        <span className="text-blue-700 font-medium inline-flex items-center gap-1.5">
+                          <Loader2 size={12} className="animate-spin" />
+                          Auto-saving chapters...
+                        </span>
+                      ) : (
+                        <>
+                          <Clock size={12} className="text-slate-400 shrink-0" />
+                          <span>Edited {formatDate(project.lastModified)}</span>
+                        </>
+                      )}
                     </div>
                   </div>
 
-                  <div className="bg-slate-50/50 border-t border-slate-100 px-5 py-3.5 flex items-center justify-between backdrop-blur-sm relative z-20">
-                    <div className="flex gap-2">
-                      <span className="text-xs font-semibold px-2.5 py-1 bg-white border border-slate-200 rounded-md text-slate-600 shadow-xs group-hover:border-blue-200 group-hover:text-blue-700 transition-colors">
-                        {isKids
-                          ? kidsPages.length > 0
-                            ? `${kidsPages.length} Story Pages`
-                            : 'Character & Story Setup'
-                          : project.outline
-                            ? `${project.outline.chapters.length} Chapters`
-                            : 'Source Gathering'}
-                      </span>
-                    </div>
+                  {/* Clean Card Footer */}
+                  <div className="bg-slate-50/70 border-t border-slate-100 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-2 relative z-20">
+                    <span className="text-xs font-medium text-slate-600 truncate">
+                      {progressLabel}
+                    </span>
 
-                    <div className="flex gap-1 transform translate-y-0 transition-all duration-200">
+                    <div className="flex items-center gap-0.5 shrink-0">
                       {canExportDocx && (
                         <button
+                          type="button"
                           onClick={(e) => handleDownloadDocx(e, project)}
                           disabled={exportingDocxId === project.id}
-                          className="px-2 py-1.5 text-blue-600 bg-blue-50/70 hover:bg-blue-100 rounded-md transition-colors relative z-30 flex items-center gap-1 text-[11px] font-semibold"
-                          title="Download DOCX (Reedsy Ready)"
-                          aria-label="Download DOCX for Reedsy"
+                          className="min-h-[38px] px-2.5 text-blue-700 hover:bg-blue-50 rounded-lg transition-colors flex items-center gap-1 text-xs font-semibold whitespace-nowrap"
+                          title="Download DOCX"
+                          aria-label="Download DOCX"
                         >
                           {exportingDocxId === project.id ? (
                             <Loader2 size={14} className="animate-spin" />
@@ -894,31 +994,37 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       )}
                       {onCreateSequel && canCreateSequel && (
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onCreateSequel(project);
                           }}
-                          className="p-2 text-slate-400 hover:text-purple-600 hover:bg-purple-50 rounded-md transition-colors relative z-30"
+                          className="min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-500 hover:text-purple-700 hover:bg-purple-50 rounded-lg transition-colors"
                           title={
                             isKids
                               ? 'Create Sequel (Carries Character Bible & Art Style)'
                               : 'Create Sequel / Next in Series'
                           }
+                          aria-label="Create sequel"
                         >
                           <BookCopy size={16} />
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={(e) => handleBackup(e, project)}
-                        className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-colors relative z-30"
+                        className="min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
                         title="Backup JSON"
+                        aria-label="Backup project JSON"
                       >
                         <Download size={16} />
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => onDeleteProject(project.id, e)}
-                        className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors relative z-30"
+                        className="min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                         title="Delete"
+                        aria-label="Delete project"
                       >
                         <Trash2 size={16} />
                       </button>
@@ -929,7 +1035,344 @@ export const Dashboard: React.FC<DashboardProps> = ({
             })}
           </div>
         )}
-      </div>
+      </main>
+
+      {/* Native Mobile Fixed Bottom Tab Bar */}
+      <nav
+        aria-label="Primary navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
+      >
+        <div className="grid grid-cols-5 items-center h-16 px-1">
+          <button
+            type="button"
+            onClick={() => setLibraryFilter(isLibraryTab ? libraryFilter : 'all')}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              isLibraryTab ? 'text-blue-700' : 'text-slate-500'
+            }`}
+          >
+            <BookOpen size={20} strokeWidth={isLibraryTab ? 2.25 : 1.75} />
+            <span className="text-[10px] font-semibold tracking-tight">Library</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setLibraryFilter('characters')}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              libraryFilter === 'characters' ? 'text-blue-700' : 'text-slate-500'
+            }`}
+          >
+            <Users size={20} strokeWidth={libraryFilter === 'characters' ? 2.25 : 1.75} />
+            <span className="text-[10px] font-semibold tracking-tight">Characters</span>
+          </button>
+
+          <div className="flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => setShowCreateSheet(true)}
+              className="w-11 h-11 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white flex items-center justify-center shadow-md shadow-blue-600/25 transition-transform"
+              aria-label="Create new project"
+            >
+              <Plus size={22} strokeWidth={2.5} />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setLibraryFilter('exports')}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              libraryFilter === 'exports' ? 'text-blue-700' : 'text-slate-500'
+            }`}
+          >
+            <FolderArchive size={20} strokeWidth={libraryFilter === 'exports' ? 2.25 : 1.75} />
+            <span className="text-[10px] font-semibold tracking-tight">Exports</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMenuSheet(true)}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              showMenuSheet ? 'text-blue-700' : 'text-slate-500'
+            }`}
+          >
+            <Sliders size={20} strokeWidth={showMenuSheet ? 2.25 : 1.75} />
+            <span className="text-[10px] font-semibold tracking-tight">Tools</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Mobile Slide-Up Create Sheet */}
+      {showCreateSheet && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end"
+          onClick={() => setShowCreateSheet(false)}
+        >
+          <div
+            className="w-full bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 px-5 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-1 mb-4" />
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-serif text-lg font-bold text-slate-900">
+                Create New
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateSheet(false)}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-slate-400 hover:bg-slate-100"
+                aria-label="Close"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateSheet(false);
+                  onCreateProject();
+                }}
+                className="w-full flex items-center gap-3.5 p-3.5 rounded-2xl bg-blue-50/80 hover:bg-blue-100/70 border border-blue-200/70 text-left transition-colors"
+              >
+                <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                  <Feather size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-sm text-slate-900">
+                    New Standard Book
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    Chapters, outline, audiobook &amp; KDP export
+                  </div>
+                </div>
+                <ChevronRight size={18} className="text-blue-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateSheet(false);
+                  onCreateChildrensProject();
+                }}
+                className="w-full flex items-center gap-3.5 p-3.5 rounded-2xl bg-amber-50/80 hover:bg-amber-100/70 border border-amber-200/80 text-left transition-colors"
+              >
+                <div className="w-11 h-11 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                  <Palette size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-sm text-slate-900">
+                    New Children&apos;s Book
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    Illustrated spreads, Character Vault &amp; print PDF
+                  </div>
+                </div>
+                <ChevronRight size={18} className="text-amber-500 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateSheet(false);
+                  setLibraryFilter('characters');
+                  handleOpenNewCharacter();
+                }}
+                className="w-full flex items-center gap-3.5 p-3.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-left transition-colors"
+              >
+                <div className="w-11 h-11 rounded-xl bg-slate-800 text-white flex items-center justify-center shrink-0">
+                  <Users size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-sm text-slate-900">
+                    New Vault Character
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    Build a reusable 3-view character model sheet
+                  </div>
+                </div>
+                <ChevronRight size={18} className="text-slate-400 shrink-0" />
+              </button>
+
+              {onImportProject && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateSheet(false);
+                    importInputRef.current?.click();
+                  }}
+                  className="w-full flex items-center gap-3.5 px-4 min-h-[52px] rounded-2xl hover:bg-slate-50 border border-slate-200 text-left transition-colors"
+                >
+                  <Upload size={18} className="text-slate-600 shrink-0" />
+                  <span className="font-semibold text-sm text-slate-800 flex-1">
+                    Import Backup (.json)
+                  </span>
+                  <ChevronRight size={16} className="text-slate-400 shrink-0" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Slide-Up Account & Tools Sheet */}
+      {showMenuSheet && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end"
+          onClick={() => setShowMenuSheet(false)}
+        >
+          <div
+            className="w-full max-h-[85dvh] overflow-y-auto bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 px-5 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-1 mb-4" />
+
+            <div className="flex items-center justify-between mb-4">
+              <div className="min-w-0">
+                <h3 className="font-serif text-lg font-bold text-slate-900 truncate">
+                  {user?.fullName || user?.penName || user?.username || 'Author Studio'}
+                </h3>
+                {user?.username && (
+                  <p className="text-xs text-slate-500 truncate">
+                    @{user.username}
+                    {user.penName && user.penName !== user.fullName
+                      ? ` · Pen name: ${user.penName}`
+                      : ''}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMenuSheet(false)}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 shrink-0"
+                aria-label="Close menu"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <PWAInstallButton
+                variant="menu-row"
+                onActionComplete={() => setShowMenuSheet(false)}
+              />
+
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenuSheet(false);
+                    handleCloudSync();
+                  }}
+                  disabled={isSyncing}
+                  className="w-full flex items-center gap-3.5 px-4 min-h-[52px] rounded-xl bg-slate-50 hover:bg-slate-100 text-left transition-colors"
+                >
+                  <Cloud size={18} className="text-blue-700 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-semibold text-slate-900">
+                      {isSyncing ? 'Syncing to Drive...' : 'Sync Everything to Drive'}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Books, characters, exports &amp; settings
+                    </div>
+                  </div>
+                  <ChevronRight size={16} className="text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              {onOpenModels && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenuSheet(false);
+                    onOpenModels();
+                  }}
+                  className="w-full flex items-center gap-3.5 px-4 min-h-[52px] rounded-xl bg-slate-50 hover:bg-slate-100 text-left transition-colors"
+                >
+                  <Sliders size={18} className="text-slate-700 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-semibold text-slate-900">
+                      AI Model Presets
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Configure writing, image &amp; editing models
+                    </div>
+                  </div>
+                  <ChevronRight size={16} className="text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMenuSheet(false);
+                  setShowTrends(true);
+                }}
+                className="w-full flex items-center gap-3.5 px-4 min-h-[52px] rounded-xl bg-slate-50 hover:bg-slate-100 text-left transition-colors"
+              >
+                <TrendingUp size={18} className="text-slate-700 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-semibold text-slate-900">
+                    Market Trends Research
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    Discover trending KDP &amp; e-book niches
+                  </div>
+                </div>
+                <ChevronRight size={16} className="text-slate-400 shrink-0" />
+              </button>
+
+              {onImportProject && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenuSheet(false);
+                    importInputRef.current?.click();
+                  }}
+                  className="w-full flex items-center gap-3.5 px-4 min-h-[52px] rounded-xl bg-slate-50 hover:bg-slate-100 text-left transition-colors"
+                >
+                  <Upload size={18} className="text-slate-700 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-semibold text-slate-900">
+                      Import JSON Backup
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Restore a previously exported book file
+                    </div>
+                  </div>
+                  <ChevronRight size={16} className="text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              {/* Live AI Cost Summary (replaces floating mobile badge) */}
+              <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-slate-200 bg-white mt-2">
+                <div className="flex items-center gap-2.5 text-slate-700">
+                  <Coins size={16} className="text-blue-600 shrink-0" />
+                  <span className="text-xs font-semibold">AI Usage Cost</span>
+                </div>
+                <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-600">
+                  <span>Session {formatUsd(costs.sessionCost)}</span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span>{formatTokenCount(costs.totalTokens)} tok</span>
+                </div>
+              </div>
+
+              {user && onLogout && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenuSheet(false);
+                    onLogout();
+                  }}
+                  className="w-full flex items-center justify-center gap-2 mt-2 min-h-[48px] rounded-xl border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 text-sm font-semibold transition-colors"
+                >
+                  <LogOut size={16} />
+                  Sign Out
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Market Trends Modal */}
       {showTrends && (

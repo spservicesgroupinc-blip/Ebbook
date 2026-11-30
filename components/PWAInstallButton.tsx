@@ -3,11 +3,13 @@ import { Smartphone, Share, PlusSquare, MoreVertical, X, CheckCircle2 } from 'lu
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
-  variant?: 'header' | 'light';
+  variant?: 'header' | 'light' | 'menu-row';
+  onActionComplete?: () => void;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'header',
+  onActionComplete,
 }) => {
   const { isInstallable, isInstalled, isIOS, isAndroid, isInIframe, install } =
     usePWAInstall();
@@ -27,8 +29,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const handleClick = async () => {
     if (isInstallable) {
       const accepted = await install();
-      if (!accepted) {
-        // User dismissed or browser deferred; no error needed
+      if (accepted) {
+        onActionComplete?.();
       }
       return;
     }
@@ -37,8 +39,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
   const buttonClasses =
     variant === 'header'
-      ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border border-emerald-400/30 px-3 py-2 sm:px-3.5 sm:py-2.5 rounded-lg font-medium text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 transition-all shrink-0'
-      : 'w-full flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100/70 px-4 py-3 text-sm font-semibold text-blue-900 transition-all';
+      ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border border-emerald-400/30 px-3 py-2 sm:px-3.5 sm:py-2.5 rounded-lg font-medium text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 transition-all shrink-0 whitespace-nowrap'
+      : variant === 'menu-row'
+        ? 'w-full flex items-center gap-3.5 px-4 min-h-[52px] rounded-xl bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-900 border border-emerald-200/70 text-left transition-colors'
+        : 'w-full flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100/70 px-4 py-3 text-sm font-semibold text-blue-900 transition-all';
 
   return (
     <>
@@ -48,10 +52,28 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         className={buttonClasses}
         title="Install Lore on your Home Screen"
       >
-        <Smartphone size={16} className="shrink-0" />
-        <span className={variant === 'header' ? 'hidden sm:inline' : ''}>
-          Install App
-        </span>
+        {variant === 'menu-row' ? (
+          <>
+            <div className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <Smartphone size={18} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-emerald-950">
+                Install Lore App
+              </div>
+              <div className="text-xs text-emerald-700 truncate">
+                Add to your Home Screen for full-screen access
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <Smartphone size={16} className="shrink-0" />
+            <span className={variant === 'header' ? 'hidden lg:inline' : ''}>
+              Install App
+            </span>
+          </>
+        )}
       </button>
 
       {showGuide && (
