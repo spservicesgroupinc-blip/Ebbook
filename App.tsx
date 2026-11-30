@@ -1,6 +1,6 @@
 
-import React, { useState, useEffect, useRef } from 'react';
-import { BookProject, AppView, Source, SourceType, WritingStyle, ChapterContent, User, MarketTrendIdea, VaultCharacter } from './types';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { BookProject, AppView, Source, SourceType, WritingStyle, ChapterContent, CloudExportRecord, User, MarketTrendIdea, VaultCharacter } from './types';
 import { Dashboard } from './components/Dashboard';
 import { ProjectEditor } from './components/ProjectEditor';
 import { KidsProjectEditor } from './components/KidsProjectEditor';
@@ -8,6 +8,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { writeChapter } from './services/ai';
 import { StorageService, getUserStorageKey } from './services/storage';
 import { BACKEND_URL, CloudService, getUserDefaultAuthorName } from './services/cloud';
+import { ModelPreferencesService } from './services/models';
 import { createDefaultChildrensConfig } from './services/kidsPresets';
 import { Loader2 } from 'lucide-react';
 import { CostTracker } from './components/CostTracker';
@@ -18,6 +19,7 @@ const App: React.FC = () => {
   const [view, setView] = useState<AppView>(AppView.AUTH);
   const [projects, setProjects] = useState<BookProject[]>([]);
   const [vaultCharacters, setVaultCharacters] = useState<VaultCharacter[]>([]);
+  const [cloudExports, setCloudExports] = useState<CloudExportRecord[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
   const [user, setUser] = useState<User | undefined>(undefined);
@@ -32,9 +34,61 @@ const App: React.FC = () => {
   // Tracks which account's library is currently loaded in React state so
   // local/cloud persistence can NEVER write one user's books into another user's store.
   const loadedUserKeyRef = useRef<string | null>(null);
+  const projectsRef = useRef<BookProject[]>(projects);
+  projectsRef.current = projects;
+  const userRef = useRef<User | undefined>(user);
+  userRef.current = user;
+  const dirtyProjectIdsRef = useRef<Set<string>>(new Set());
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressSettingsSyncRef = useRef<boolean>(false);
+  const settingsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Model Selector Modal State
   const [isModelModalOpen, setIsModelModalOpen] = useState(false);
+
+  const flushDirtyProjects = useCallback(async (overrideUser?: User) => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const targetUser = overrideUser || userRef.current;
+    const targetUserKey = getUserStorageKey(targetUser);
+    if (!targetUser || !targetUserKey) return;
+    if (!overrideUser && loadedUserKeyRef.current !== targetUserKey) return;
+
+    const idsToSync = Array.from(dirtyProjectIdsRef.current);
+    if (idsToSync.length === 0) return;
+    dirtyProjectIdsRef.current.clear();
+
+    const snapshot = projectsRef.current;
+    for (const id of idsToSync) {
+      if (!overrideUser && loadedUserKeyRef.current !== targetUserKey) break;
+      const proj = snapshot.find((p) => p.id === id);
+      if (!proj) continue;
+      try {
+        await CloudService.syncUp(targetUser, proj);
+      } catch (err) {
+        console.warn(`Background cloud sync failed for "${proj.title}", will retry:`, err);
+        if (loadedUserKeyRef.current === targetUserKey) {
+          dirtyProjectIdsRef.current.add(id);
+        }
+      }
+    }
+  }, []);
+
+  const markProjectDirty = useCallback(
+    (projectId: string) => {
+      if (!projectId) return;
+      dirtyProjectIdsRef.current.add(projectId);
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+      }
+      flushTimerRef.current = setTimeout(() => {
+        void flushDirtyProjects();
+      }, 3000);
+    },
+    [flushDirtyProjects]
+  );
 
   const resolveDefaultAuthorName = (currentUser?: User): string => {
     const accountName = getUserDefaultAuthorName(currentUser);
@@ -131,13 +185,15 @@ const App: React.FC = () => {
           localStorage.setItem('lore_author_name', accountAuthor);
         }
 
-        const [localProjects, localCharacters] = await Promise.all([
+        const [localProjects, localCharacters, localExports] = await Promise.all([
           StorageService.getAllProjects(userKey),
           StorageService.getAllCharacters(userKey),
+          StorageService.getCloudExports(userKey),
         ]);
         const defaultAuthor = resolveDefaultAuthorName(parsedUser);
         let hydratedProjects = backfillBlankAuthorNames(localProjects, defaultAuthor);
         let hydratedCharacters = localCharacters;
+        let hydratedExports = localExports;
 
         // If this user's new scoped local store is empty on reload, pull their own Drive folder
         if (hydratedProjects.length === 0) {
@@ -162,9 +218,29 @@ const App: React.FC = () => {
           }
         }
 
+        // Refresh Drive exports & user settings in the background without blocking startup
+        Promise.all([
+          CloudService.listExports(parsedUser).catch(() => null),
+          CloudService.loadUserSettings(parsedUser).catch(() => null),
+        ]).then(([remoteExports, remoteSettings]) => {
+          if (loadedUserKeyRef.current !== userKey) return;
+          if (Array.isArray(remoteExports)) {
+            setCloudExports(remoteExports);
+            StorageService.saveCloudExports(userKey, remoteExports).catch(() => {});
+          }
+          if (remoteSettings?.modelPreferences) {
+            suppressSettingsSyncRef.current = true;
+            ModelPreferencesService.savePreferences(remoteSettings.modelPreferences);
+            setTimeout(() => {
+              suppressSettingsSyncRef.current = false;
+            }, 300);
+          }
+        });
+
         loadedUserKeyRef.current = userKey;
         setProjects(hydratedProjects);
         setVaultCharacters(hydratedCharacters);
+        setCloudExports(hydratedExports);
 
         const lastActiveId = await StorageService.getActiveProjectId(userKey);
         if (lastActiveId && hydratedProjects.find((p) => p.id === lastActiveId)) {
@@ -227,28 +303,62 @@ const App: React.FC = () => {
     return () => clearTimeout(timeout);
   }, [vaultCharacters, isLoaded, isLoggingIn, user]);
 
-  // Auto-save active project to Cloud (Debounced, strictly scoped to loaded user)
+  // Persist per-user Cloud Exports cache in IndexedDB
   useEffect(() => {
     const currentUserKey = getUserStorageKey(user);
-    if (!user || !currentUserKey || !activeProjectId || isLoggingIn) return;
+    if (!isLoaded || isLoggingIn || !currentUserKey) return;
     if (loadedUserKeyRef.current !== currentUserKey) return;
+    StorageService.saveCloudExports(currentUserKey, cloudExports).catch(() => {});
+  }, [cloudExports, isLoaded, isLoggingIn, user]);
 
-    const projectToSave = projects.find((p) => p.id === activeProjectId);
-    if (!projectToSave) return;
+  // Auto-sync AI Model Preferences & Author Defaults to the signed-in user's Drive Settings/ folder
+  useEffect(() => {
+    const currentUserKey = getUserStorageKey(user);
+    if (!user || !currentUserKey || !isLoaded || isLoggingIn) return;
 
-    // 5 seconds after last change, push ONLY this user's active book to their Drive folder
-    const timeout = setTimeout(async () => {
-      if (loadedUserKeyRef.current !== currentUserKey) return;
-      try {
-        await CloudService.syncUp(user, projectToSave);
-        console.log(`Cloud auto-save complete for ${projectToSave.title}`);
-      } catch (e) {
-        console.error('Cloud auto-save failed', e);
+    let isFirstEmission = true;
+    const unsubscribe = ModelPreferencesService.subscribe((prefs) => {
+      if (isFirstEmission) {
+        isFirstEmission = false;
+        return;
       }
-    }, 5000);
+      if (suppressSettingsSyncRef.current) return;
+      if (loadedUserKeyRef.current !== currentUserKey) return;
 
-    return () => clearTimeout(timeout);
-  }, [projects, activeProjectId, user, isLoggingIn]);
+      if (settingsSyncTimerRef.current) {
+        clearTimeout(settingsSyncTimerRef.current);
+      }
+      settingsSyncTimerRef.current = setTimeout(() => {
+        if (loadedUserKeyRef.current !== currentUserKey) return;
+        CloudService.saveUserSettings(user, {
+          modelPreferences: prefs,
+          defaultAuthorName: resolveDefaultAuthorName(user),
+          updatedAt: Date.now(),
+        }).catch(() => {});
+      }, 1500);
+    });
+
+    return () => {
+      unsubscribe();
+      if (settingsSyncTimerRef.current) {
+        clearTimeout(settingsSyncTimerRef.current);
+        settingsSyncTimerRef.current = null;
+      }
+    };
+  }, [user, isLoaded, isLoggingIn]);
+
+  // Flush any pending dirty project uploads if the user switches tabs or hides the browser
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushDirtyProjects();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [flushDirtyProjects]);
 
   // Handle Browser Back Button
   useEffect(() => {
@@ -347,6 +457,7 @@ const App: React.FC = () => {
         if (idx !== -1) {
             currentChapters[idx] = { ...currentChapters[idx], content, isGenerating: false };
         }
+        markProjectDirty(projectId);
 
       } catch (e: any) {
          console.error(`Error generating chapter ${chapOutline.chapterNumber}`, e);
@@ -371,6 +482,7 @@ const App: React.FC = () => {
 
     setGeneratingProjectId(null);
     await releaseWakeLock();
+    markProjectDirty(projectId);
   };
 
   // --- End Generator Logic ---
@@ -391,6 +503,7 @@ const App: React.FC = () => {
     };
     
     setProjects(prev => [newProject, ...prev]);
+    markProjectDirty(newProject.id);
     setActiveProjectId(newProject.id);
     setView(AppView.EDITOR);
     window.history.pushState({ view: AppView.EDITOR, projectId: newProject.id }, '');
@@ -415,6 +528,7 @@ const App: React.FC = () => {
     };
 
     setProjects(prev => [newProject, ...prev]);
+    markProjectDirty(newProject.id);
     setActiveProjectId(newProject.id);
     setView(AppView.EDITOR);
     window.history.pushState({ view: AppView.EDITOR, projectId: newProject.id }, '');
@@ -463,6 +577,7 @@ const App: React.FC = () => {
     };
 
     setProjects(prev => [normalized, ...prev]);
+    markProjectDirty(normalized.id);
   };
 
   const handleCreateProjectFromTrend = (trend: MarketTrendIdea) => {
@@ -533,6 +648,7 @@ const App: React.FC = () => {
         };
 
     setProjects(prev => [newProject, ...prev]);
+    markProjectDirty(newProject.id);
     setActiveProjectId(newProject.id);
     setView(AppView.EDITOR);
     window.history.pushState({ view: AppView.EDITOR, projectId: newProject.id }, '');
@@ -606,6 +722,7 @@ ${priorBeats}
        };
 
        setProjects(prev => [newKidsSequel, ...prev]);
+       markProjectDirty(newKidsSequel.id);
        setActiveProjectId(newKidsSequel.id);
        setView(AppView.EDITOR);
        window.history.pushState({ view: AppView.EDITOR, projectId: newKidsSequel.id }, '');
@@ -643,6 +760,7 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
     };
 
     setProjects(prev => [newProject, ...prev]);
+    markProjectDirty(newProject.id);
     setActiveProjectId(newProject.id);
     setView(AppView.EDITOR);
     window.history.pushState({ view: AppView.EDITOR, projectId: newProject.id }, '');
@@ -650,11 +768,13 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
 
   const handleUpdateProject = (updatedProject: BookProject) => {
     setProjects(prev => prev.map(p => p.id === updatedProject.id ? updatedProject : p));
+    markProjectDirty(updatedProject.id);
   };
 
   const handleDeleteProject = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (window.confirm('Are you sure you want to delete this project? This action cannot be undone.')) {
+      dirtyProjectIdsRef.current.delete(id);
       setProjects(prev => prev.filter(p => p.id !== id));
       if (activeProjectId === id) {
         setActiveProjectId(null);
@@ -676,6 +796,8 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
   };
 
   const handleBackToDashboard = () => {
+    // Immediately flush any pending project changes to Drive when leaving the editor
+    void flushDirtyProjects();
     setActiveProjectId(null);
     setView(AppView.DASHBOARD);
     window.history.pushState({ view: AppView.DASHBOARD }, '');
@@ -685,11 +807,13 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
     loggedInUser: User,
     options?: { isNewAccount?: boolean }
   ) => {
-    // Immediately detach any previous account's projects & characters from React state BEFORE switching users
+    // Immediately detach any previous account's projects, characters & exports BEFORE switching users
     loadedUserKeyRef.current = null;
+    dirtyProjectIdsRef.current.clear();
     setIsLoggingIn(true);
     setProjects([]);
     setVaultCharacters([]);
+    setCloudExports([]);
     setActiveProjectId(null);
 
     const normalizedUser = BACKEND_URL
@@ -709,36 +833,60 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
 
     try {
       if (options?.isNewAccount) {
-        // Brand-new account ALWAYS starts with a completely clean, empty library & character vault
+        // Brand-new account ALWAYS starts with a completely clean, empty library, vault & exports
         if (userKey) {
           await StorageService.saveAllProjects(userKey, []);
           await StorageService.saveAllCharacters(userKey, []);
+          await StorageService.saveCloudExports(userKey, []);
           await StorageService.saveActiveProjectId(userKey, null);
           loadedUserKeyRef.current = userKey;
         }
         setProjects([]);
         setVaultCharacters([]);
+        setCloudExports([]);
+        // Save initial settings for the new account in the background
+        CloudService.saveUserSettings(normalizedUser, {
+          modelPreferences: ModelPreferencesService.getPreferences(),
+          defaultAuthorName: accountAuthor,
+          updatedAt: Date.now(),
+        }).catch(() => {});
       } else {
         // Returning account: load ONLY this account's own local store + this account's own Drive folder
-        const [ownLocalProjects, ownLocalCharacters] = userKey
+        const [ownLocalProjects, ownLocalCharacters, ownLocalExports] = userKey
           ? await Promise.all([
               StorageService.getAllProjects(userKey),
               StorageService.getAllCharacters(userKey),
+              StorageService.getCloudExports(userKey),
             ])
-          : [[], []];
+          : [[], [], []];
 
-        let ownCloudProjects: BookProject[] = [];
-        let ownCloudCharacters: VaultCharacter[] = [];
-        try {
-          ownCloudProjects = await CloudService.syncDown(normalizedUser);
-        } catch (syncErr) {
-          console.error('Auto-sync on login failed', syncErr);
-        }
+        const [
+          ownCloudProjects,
+          ownCloudCharacters,
+          ownCloudExports,
+          remoteSettings,
+        ] = await Promise.all([
+          CloudService.syncDown(normalizedUser).catch((syncErr) => {
+            console.error('Auto-sync on login failed', syncErr);
+            return [] as BookProject[];
+          }),
+          CloudService.syncCharactersDown(normalizedUser).catch((charSyncErr) => {
+            console.warn('Character vault cloud sync on login skipped:', charSyncErr);
+            return [] as VaultCharacter[];
+          }),
+          CloudService.listExports(normalizedUser).catch((expErr) => {
+            console.warn('Drive exports list on login skipped:', expErr);
+            return null as CloudExportRecord[] | null;
+          }),
+          CloudService.loadUserSettings(normalizedUser).catch(() => null),
+        ]);
 
-        try {
-          ownCloudCharacters = await CloudService.syncCharactersDown(normalizedUser);
-        } catch (charSyncErr) {
-          console.warn('Character vault cloud sync on login skipped:', charSyncErr);
+        if (remoteSettings?.modelPreferences) {
+          suppressSettingsSyncRef.current = true;
+          ModelPreferencesService.savePreferences(remoteSettings.modelPreferences);
+          setTimeout(() => {
+            suppressSettingsSyncRef.current = false;
+          }, 300);
         }
 
         const mergedOwn = mergeProjectLists(ownLocalProjects, ownCloudProjects);
@@ -750,14 +898,19 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
           ownLocalCharacters,
           ownCloudCharacters
         );
+        const resolvedExports = Array.isArray(ownCloudExports)
+          ? ownCloudExports
+          : ownLocalExports;
 
         if (userKey) {
           await StorageService.saveAllProjects(userKey, hydrated);
           await StorageService.saveAllCharacters(userKey, mergedCharacters);
+          await StorageService.saveCloudExports(userKey, resolvedExports);
           loadedUserKeyRef.current = userKey;
         }
         setProjects(hydrated);
         setVaultCharacters(mergedCharacters);
+        setCloudExports(resolvedExports);
       }
     } finally {
       setIsLoggingIn(false);
@@ -767,11 +920,18 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
   };
 
   const handleLogout = () => {
+    // Best-effort flush of any unsaved dirty projects for the departing user before detaching state
+    const departingUser = userRef.current;
+    if (departingUser && dirtyProjectIdsRef.current.size > 0) {
+      void flushDirtyProjects(departingUser);
+    }
     // Detach persistence guard FIRST so clearing state never overwrites the signed-out user's IndexedDB
     loadedUserKeyRef.current = null;
+    dirtyProjectIdsRef.current.clear();
     setUser(undefined);
     setProjects([]);
     setVaultCharacters([]);
+    setCloudExports([]);
     setActiveProjectId(null);
     localStorage.removeItem('lore_user');
     localStorage.removeItem('lore_author_name');
@@ -790,6 +950,39 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
 
   const handleSyncCharacters = (cloudCharacters: VaultCharacter[]) => {
     setVaultCharacters((prev) => mergeCharacterLists(prev, cloudCharacters));
+  };
+
+  const handleExportSaved = (record: CloudExportRecord) => {
+    setCloudExports((prev) => {
+      const filtered = prev.filter(
+        (item) =>
+          item.id !== record.id &&
+          !(
+            item.fileName === record.fileName &&
+            (item.projectTitle || '') === (record.projectTitle || '')
+          )
+      );
+      return [record, ...filtered];
+    });
+  };
+
+  const handleSyncExports = (exportsList: CloudExportRecord[]) => {
+    setCloudExports(exportsList);
+  };
+
+  const handleDeleteExport = async (fileId: string) => {
+    if (!user) return;
+    const target = cloudExports.find((e) => e.id === fileId);
+    const label = target?.fileName ? `"${target.fileName}"` : 'this export file';
+    if (!window.confirm(`Remove ${label} from your Google Drive Exports folder?`)) {
+      return;
+    }
+    setCloudExports((prev) => prev.filter((item) => item.id !== fileId));
+    try {
+      await CloudService.deleteExport(user, fileId);
+    } catch (err) {
+      console.warn('Could not delete Drive export:', err);
+    }
   };
 
   const handleSaveVaultCharacter = (character: VaultCharacter) => {
@@ -911,6 +1104,7 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
               onOpenModels={() => setIsModelModalOpen(true)}
               vaultCharacters={vaultCharacters}
               onSaveVaultCharacter={handleSaveVaultCharacter}
+              onExportSaved={handleExportSaved}
             />
           ) : (
             <ProjectEditor 
@@ -921,12 +1115,14 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
               isGeneratingGlobal={generatingProjectId === activeProject.id}
               user={user}
               onOpenModels={() => setIsModelModalOpen(true)}
+              onExportSaved={handleExportSaved}
             />
           )
         ) : (
           <Dashboard 
             projects={projects} 
             vaultCharacters={vaultCharacters}
+            cloudExports={cloudExports}
             user={user}
             onCreateProject={handleCreateProject}
             onCreateChildrensProject={handleCreateChildrensProject}
@@ -937,6 +1133,9 @@ ${originalProject.outline?.chapters.map(c => `Chapter ${c.chapterNumber}: ${c.ti
             onCreateSequel={handleCreateSequel}
             onSyncProjects={handleSyncProjects}
             onSyncCharacters={handleSyncCharacters}
+            onSyncExports={handleSyncExports}
+            onExportSaved={handleExportSaved}
+            onDeleteExport={handleDeleteExport}
             onSaveVaultCharacter={handleSaveVaultCharacter}
             onDeleteVaultCharacter={handleDeleteVaultCharacter}
             onDuplicateVaultCharacter={handleDuplicateVaultCharacter}

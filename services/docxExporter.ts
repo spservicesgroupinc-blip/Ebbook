@@ -10,11 +10,12 @@ import {
   Paragraph,
   TextRun,
 } from 'docx';
-import { BookOutline, ChapterContent } from '../types';
+import { BookOutline, ChapterContent, CloudExportRecord, User } from '../types';
 import {
   stripChapterPrefix,
   stripLeadingDuplicateHeading,
 } from './pdfExporter';
+import { blobToBase64, CloudService } from './cloud';
 
 type InlineStyle = 'normal' | 'bold' | 'italic' | 'bolditalic' | 'code';
 
@@ -745,8 +746,9 @@ export async function buildBookDocxDocument(
 export async function exportBookToDocx(
   outline: BookOutline,
   chapters: ChapterContent[],
-  authorName?: string
-): Promise<void> {
+  authorName?: string,
+  cloudOptions?: { user?: User; projectId?: string }
+): Promise<{ fileName: string; driveExport: CloudExportRecord | null }> {
   const doc = await buildBookDocxDocument(outline, chapters, authorName);
   const blob = await Packer.toBlob(doc);
 
@@ -757,12 +759,33 @@ export async function exportBookToDocx(
       .replace(/^_|_$/g, '')
       .substring(0, 40) || 'book';
 
+  const fileName = `${safeFileName}.docx`;
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `${safeFileName}.docx`;
+  anchor.download = fileName;
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  let driveExport: CloudExportRecord | null = null;
+  if (cloudOptions?.user) {
+    try {
+      const base64Data = await blobToBase64(blob);
+      driveExport = await CloudService.saveExportFile(cloudOptions.user, {
+        fileName,
+        mimeType:
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        base64Data,
+        category: 'docx',
+        projectId: cloudOptions.projectId,
+        projectTitle: outline.title || 'Untitled Manuscript',
+      });
+    } catch (err) {
+      console.warn('Could not back up DOCX to Google Drive:', err);
+    }
+  }
+
+  return { fileName, driveExport };
 }

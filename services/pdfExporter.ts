@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
-import { BookOutline, ChapterContent } from '../types';
+import { BookOutline, ChapterContent, CloudExportRecord, User } from '../types';
+import { CloudService, jsPdfToBase64 } from './cloud';
 
 // Standard 6" x 9" US Trade Paperback dimensions (in mm)
 const PAGE_WIDTH = 152.4;
@@ -1220,8 +1221,9 @@ export async function buildBookPdfDocument(
 export async function exportBookToPdf(
   outline: BookOutline,
   chapters: ChapterContent[],
-  authorName?: string
-): Promise<void> {
+  authorName?: string,
+  cloudOptions?: { user?: User; projectId?: string }
+): Promise<{ fileName: string; driveExport: CloudExportRecord | null }> {
   const doc = await buildBookPdfDocument(outline, chapters, authorName);
 
   const safeFileName =
@@ -1231,5 +1233,25 @@ export async function exportBookToPdf(
       .replace(/^_|_$/g, '')
       .substring(0, 40) || 'book';
 
-  doc.save(`${safeFileName}.pdf`);
+  const fileName = `${safeFileName}.pdf`;
+  doc.save(fileName);
+
+  let driveExport: CloudExportRecord | null = null;
+  if (cloudOptions?.user) {
+    try {
+      const base64Data = await jsPdfToBase64(doc);
+      driveExport = await CloudService.saveExportFile(cloudOptions.user, {
+        fileName,
+        mimeType: 'application/pdf',
+        base64Data,
+        category: 'pdf',
+        projectId: cloudOptions.projectId,
+        projectTitle: outline.title || 'Untitled Manuscript',
+      });
+    } catch (err) {
+      console.warn('Could not back up PDF to Google Drive:', err);
+    }
+  }
+
+  return { fileName, driveExport };
 }

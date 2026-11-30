@@ -1,12 +1,12 @@
 
 import React, { useState, useRef, useEffect } from 'react';
-import { ChapterContent, BookOutline, BookProject, User } from '../types';
+import { ChapterContent, BookOutline, BookProject, CloudExportRecord, User } from '../types';
 import { ChevronLeft, ChevronRight, Loader2, Download, PenLine, Save, Headphones, Play, Square, FileText, FileDown, Film, Image as ImageIcon, Wand2, Menu, X, Palette, RefreshCw } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { generateSpeech, generateImage, refineChapterText } from '../services/ai';
 import { Notification } from './Notification';
 import { CartoonMovieStudio } from './CartoonMovieStudio';
-import { CloudService } from '../services/cloud';
+import { CloudService, isSafeDriveUrl } from '../services/cloud';
 import {
   exportBookToPdf,
   stripChapterPrefix,
@@ -15,6 +15,7 @@ import {
 import { exportBookToDocx } from '../services/docxExporter';
 
 interface BookReaderProps {
+  projectId?: string;
   outline: BookOutline;
   chapters: ChapterContent[];
   onChapterUpdate?: (chapter: ChapterContent) => void;
@@ -24,6 +25,7 @@ interface BookReaderProps {
   user?: User;
   authorName?: string;
   onAuthorNameChange?: (name: string) => void;
+  onExportSaved?: (record: CloudExportRecord) => void;
 }
 
 // Audio Cache
@@ -98,6 +100,7 @@ const resolveVoice = (voice?: string) => {
 };
 
 export const BookReader: React.FC<BookReaderProps> = ({ 
+  projectId,
   outline, 
   chapters, 
   onChapterUpdate, 
@@ -106,7 +109,8 @@ export const BookReader: React.FC<BookReaderProps> = ({
   onUpdateOutline,
   user,
   authorName = '',
-  onAuthorNameChange
+  onAuthorNameChange,
+  onExportSaved
 }) => {
   const [currentChapterIndex, setCurrentChapterIndex] = useState(0);
   const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
@@ -141,8 +145,16 @@ export const BookReader: React.FC<BookReaderProps> = ({
     if (isExportingPdf || isExportingDocx) return;
     setIsExportingPdf(true);
     try {
-      await exportBookToPdf(outline, chapters, authorName);
-      showNotification("PDF Downloaded!");
+      const { driveExport } = await exportBookToPdf(outline, chapters, authorName, {
+        user,
+        projectId,
+      });
+      if (driveExport) {
+        onExportSaved?.(driveExport);
+        showNotification("PDF downloaded & backed up to Google Drive!");
+      } else {
+        showNotification("PDF Downloaded!");
+      }
     } catch (e: any) {
       console.error("PDF generation failed:", e);
       showNotification(e?.message || "PDF Generation Error", 'error');
@@ -155,8 +167,16 @@ export const BookReader: React.FC<BookReaderProps> = ({
     if (isExportingDocx || isExportingPdf) return;
     setIsExportingDocx(true);
     try {
-      await exportBookToDocx(outline, chapters, authorName);
-      showNotification("DOCX downloaded — ready to upload to Reedsy!");
+      const { driveExport } = await exportBookToDocx(outline, chapters, authorName, {
+        user,
+        projectId,
+      });
+      if (driveExport) {
+        onExportSaved?.(driveExport);
+        showNotification("DOCX downloaded & backed up to Google Drive!");
+      } else {
+        showNotification("DOCX downloaded — ready to upload to Reedsy!");
+      }
     } catch (e: any) {
       console.error("DOCX generation failed:", e);
       showNotification(e?.message || "DOCX Generation Error", 'error');
@@ -234,7 +254,7 @@ export const BookReader: React.FC<BookReaderProps> = ({
     }
     setIsExportingDocs(true);
     try {
-      const url = await CloudService.exportToDoc(
+      const { url, exportRecord } = await CloudService.exportToDocWithRecord(
         user,
         outline.title,
         outline.description,
@@ -243,10 +263,18 @@ export const BookReader: React.FC<BookReaderProps> = ({
             title: c.title,
             content: c.content
         })),
-        authorName
+        authorName,
+        projectId
       );
-      showNotification("Export Successful! Opening Doc...");
-      window.open(url, '_blank');
+      if (exportRecord) onExportSaved?.(exportRecord);
+      showNotification("Exported to Google Docs & saved in Drive!");
+      if (isSafeDriveUrl(url)) {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.click();
+      }
     } catch (e: any) {
       showNotification("Docs export failed: " + e.message, 'error');
     } finally {
@@ -327,7 +355,7 @@ export const BookReader: React.FC<BookReaderProps> = ({
         <CartoonMovieStudio
           project={
             {
-              id: 'reader-video',
+              id: projectId || 'reader-video',
               title: outline.title,
               lastModified: Date.now(),
               sources: [],
@@ -339,6 +367,8 @@ export const BookReader: React.FC<BookReaderProps> = ({
               bookType: 'standard',
             } as BookProject
           }
+          user={user}
+          onExportSaved={onExportSaved}
           onClose={() => setShowMovieStudio(false)}
           onVoiceChange={onVoiceChange}
         />

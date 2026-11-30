@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BookProject } from '../types';
+import { BookProject, CloudExportRecord, User } from '../types';
+import { blobToBase64, CloudService } from '../services/cloud';
 import {
   buildMovieScenesFromProject,
   CAMERA_MOTION_OPTIONS,
@@ -52,6 +53,8 @@ import {
 
 interface CartoonMovieStudioProps {
   project: BookProject;
+  user?: User;
+  onExportSaved?: (record: CloudExportRecord) => void;
   onClose: () => void;
   onVoiceChange?: (voice: string) => void;
 }
@@ -84,6 +87,8 @@ const narrationAudioCache = new Map<string, AudioBuffer>();
 
 export const CartoonMovieStudio: React.FC<CartoonMovieStudioProps> = ({
   project,
+  user,
+  onExportSaved,
   onClose,
   onVoiceChange,
 }) => {
@@ -603,10 +608,60 @@ export const CartoonMovieStudio: React.FC<CartoonMovieStudioProps> = ({
       setExportedVideo(result);
       setShowRenderedPlayer(true);
       triggerVideoDownload(result);
-      notify(
-        `Cartoon movie exported (${result.extension.toUpperCase()} · ${formatTimeClock(result.durationSec)})!`,
-        'success'
-      );
+
+      if (user) {
+        notify(
+          `Cartoon movie downloaded (${result.extension.toUpperCase()} · ${formatTimeClock(result.durationSec)}) — backing up to Google Drive...`,
+          'info'
+        );
+        try {
+          const safeSlug = (settingsRef.current.title || 'animated-book')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 50);
+          const videoFileName = `${safeSlug || 'lore-book'}-cartoon.${result.extension}`;
+          const base64Data = await blobToBase64(result.blob);
+          const rawMime = (result.mimeType || '').split(';')[0].trim().toLowerCase();
+          const cleanMime =
+            rawMime === 'video/mp4' || rawMime === 'video/webm'
+              ? rawMime
+              : result.extension === 'mp4'
+                ? 'video/mp4'
+                : 'video/webm';
+          const driveRecord = await CloudService.saveExportFile(user, {
+            fileName: videoFileName,
+            mimeType: cleanMime,
+            base64Data,
+            category: 'video',
+            projectId: project.id,
+            projectTitle: settingsRef.current.title,
+          });
+          if (driveRecord) {
+            onExportSaved?.(driveRecord);
+            notify(
+              `Cartoon movie exported & backed up to Google Drive (${result.extension.toUpperCase()} · ${formatTimeClock(result.durationSec)})!`,
+              'success'
+            );
+          } else {
+            notify(
+              `Cartoon movie exported (${result.extension.toUpperCase()} · ${formatTimeClock(result.durationSec)})!`,
+              'success'
+            );
+          }
+        } catch (cloudErr) {
+          console.warn('Video Drive backup skipped:', cloudErr);
+          notify(
+            `Cartoon movie exported (${result.extension.toUpperCase()} · ${formatTimeClock(result.durationSec)})!`,
+            'success'
+          );
+        }
+      } else {
+        notify(
+          `Cartoon movie exported (${result.extension.toUpperCase()} · ${formatTimeClock(result.durationSec)})!`,
+          'success'
+        );
+      }
     } catch (err: any) {
       if (!controller.signal.aborted) {
         notify(err?.message || 'Video export failed.', 'error');

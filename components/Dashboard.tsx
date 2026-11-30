@@ -1,6 +1,13 @@
 
 import React, { useRef, useState } from 'react';
-import { BookProject, MarketTrendIdea, User, VaultCharacter } from '../types';
+import {
+  BookProject,
+  CloudExportCategory,
+  CloudExportRecord,
+  MarketTrendIdea,
+  User,
+  VaultCharacter,
+} from '../types';
 import {
   Plus,
   Clock,
@@ -25,9 +32,14 @@ import {
   BarChart3,
   Palette,
   Upload,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  FolderArchive,
 } from 'lucide-react';
 import { researchBookTrends, TrendResult } from '../services/ai';
 import { CloudService, getUserDefaultAuthorName } from '../services/cloud';
+import { ModelPreferencesService } from '../services/models';
 import { exportBookToDocx } from '../services/docxExporter';
 import { exportKidsBookToDocx } from '../services/kidsExport';
 import { getTrimSpec } from '../services/kidsPresets';
@@ -39,6 +51,7 @@ import { CharacterBuilderModal } from './CharacterBuilderModal';
 interface DashboardProps {
   projects: BookProject[];
   vaultCharacters?: VaultCharacter[];
+  cloudExports?: CloudExportRecord[];
   user?: User;
   onCreateProject: () => void;
   onCreateChildrensProject: () => void;
@@ -49,6 +62,9 @@ interface DashboardProps {
   onCreateSequel?: (project: BookProject) => void;
   onSyncProjects?: (projects: BookProject[]) => void;
   onSyncCharacters?: (characters: VaultCharacter[]) => void;
+  onSyncExports?: (exportsList: CloudExportRecord[]) => void;
+  onExportSaved?: (record: CloudExportRecord) => void;
+  onDeleteExport?: (fileId: string) => void;
   onSaveVaultCharacter?: (character: VaultCharacter) => void;
   onDeleteVaultCharacter?: (id: string) => void;
   onDuplicateVaultCharacter?: (character: VaultCharacter) => void;
@@ -58,11 +74,12 @@ interface DashboardProps {
   generatingProjectId?: string | null;
 }
 
-type LibraryFilter = 'all' | 'standard' | 'childrens' | 'characters';
+type LibraryFilter = 'all' | 'standard' | 'childrens' | 'characters' | 'exports';
 
 export const Dashboard: React.FC<DashboardProps> = ({
   projects,
   vaultCharacters = [],
+  cloudExports = [],
   user,
   onCreateProject,
   onCreateChildrensProject,
@@ -73,6 +90,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onCreateSequel,
   onSyncProjects,
   onSyncCharacters,
+  onSyncExports,
+  onExportSaved,
+  onDeleteExport,
   onSaveVaultCharacter,
   onDeleteVaultCharacter,
   onDuplicateVaultCharacter,
@@ -82,6 +102,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   generatingProjectId,
 }) => {
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
+  const [exportCategoryFilter, setExportCategoryFilter] = useState<'all' | CloudExportCategory>('all');
   const [isCharacterBuilderOpen, setIsCharacterBuilderOpen] = useState(false);
   const [editingCharacter, setEditingCharacter] = useState<VaultCharacter | null>(null);
   const [showTrends, setShowTrends] = useState(false);
@@ -95,6 +116,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
     message: string;
   } | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
+
+  const formatFileSize = (bytes?: number) => {
+    if (!bytes || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const filteredExports = cloudExports.filter((item) =>
+    exportCategoryFilter === 'all' ? true : item.category === exportCategoryFilter
+  );
 
   const isSafeHttpUrl = (url: string) => {
     try {
@@ -133,13 +165,28 @@ export const Dashboard: React.FC<DashboardProps> = ({
           project.authorName && project.authorName.trim()
             ? project
             : { ...project, authorName: getUserDefaultAuthorName(user) };
-        await exportKidsBookToDocx(effectiveKidsProject);
+        const { driveExport } = await exportKidsBookToDocx(effectiveKidsProject, user);
+        if (driveExport) {
+          onExportSaved?.(driveExport);
+          setImportFeedback({
+            type: 'success',
+            message: `"${project.title}" DOCX downloaded & backed up to Google Drive.`,
+          });
+        }
       } else if (project.outline) {
-        await exportBookToDocx(
+        const { driveExport } = await exportBookToDocx(
           project.outline,
           project.chapters,
-          project.authorName || getUserDefaultAuthorName(user)
+          project.authorName || getUserDefaultAuthorName(user),
+          { user, projectId: project.id }
         );
+        if (driveExport) {
+          onExportSaved?.(driveExport);
+          setImportFeedback({
+            type: 'success',
+            message: `"${project.title}" DOCX downloaded & backed up to Google Drive.`,
+          });
+        }
       }
     } catch (err) {
       console.error('DOCX export failed:', err);
@@ -197,12 +244,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
     setIsSyncing(true);
     setImportFeedback(null);
     try {
+      // 1. Push & pull all books (standard manuscripts + children's illustrated books)
       for (const p of projects) {
         await CloudService.syncUp(user, p);
       }
       const cloudProjects = await CloudService.syncDown(user);
       onSyncProjects(cloudProjects);
 
+      // 2. Push & pull all Character Vault profiles + turnaround sheets
       for (const c of vaultCharacters) {
         await CloudService.syncCharacterUp(user, c);
       }
@@ -211,17 +260,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
         onSyncCharacters(cloudCharacters);
       }
 
-      const charSummary =
-        cloudCharacters.length > 0 || vaultCharacters.length > 0
-          ? ` and ${Math.max(cloudCharacters.length, vaultCharacters.length)} character${
-              Math.max(cloudCharacters.length, vaultCharacters.length) === 1 ? '' : 's'
-            }`
-          : '';
+      // 3. Sync user settings (AI model presets & author default)
+      await CloudService.saveUserSettings(user, {
+        modelPreferences: ModelPreferencesService.getPreferences(),
+        defaultAuthorName: getUserDefaultAuthorName(user),
+        updatedAt: Date.now(),
+      });
+
+      // 4. Refresh complete list of Drive-backed PDFs, Covers, DOCX, Docs & Videos
+      const latestExports = await CloudService.listExports(user).catch(() => cloudExports);
+      onSyncExports?.(latestExports);
+
+      const totalBooks = Math.max(cloudProjects.length, projects.length);
+      const totalChars = Math.max(cloudCharacters.length, vaultCharacters.length);
+      const totalExports = latestExports.length;
+
       setImportFeedback({
         type: 'success',
-        message: `Cloud sync complete: ${cloudProjects.length} project${
-          cloudProjects.length === 1 ? '' : 's'
-        }${charSummary} synced.`,
+        message: `Full Drive sync complete: ${totalBooks} ${totalBooks === 1 ? 'book' : 'books'}, ${totalChars} ${totalChars === 1 ? 'character' : 'characters'}, ${totalExports} saved ${totalExports === 1 ? 'export' : 'exports'} & settings.`,
       });
     } catch (e: any) {
       setImportFeedback({
@@ -383,12 +439,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 sm:mb-8">
           <div className="flex items-baseline gap-3">
             <h2 className="text-xl sm:text-2xl font-serif font-bold text-slate-900">
-              {libraryFilter === 'characters' ? 'Character Vault' : 'My Library'}
+              {libraryFilter === 'characters'
+                ? 'Character Vault'
+                : libraryFilter === 'exports'
+                  ? 'Drive Saved Exports'
+                  : 'My Library'}
             </h2>
             <span className="text-xs sm:text-sm text-slate-500 font-medium tabular-nums">
               {libraryFilter === 'characters'
                 ? `${vaultCharacters.length} ${vaultCharacters.length === 1 ? 'Character' : 'Characters'}`
-                : `${filteredProjects.length} ${filteredProjects.length === 1 ? 'Project' : 'Projects'}`}
+                : libraryFilter === 'exports'
+                  ? `${cloudExports.length} ${cloudExports.length === 1 ? 'File' : 'Files'}`
+                  : `${filteredProjects.length} ${filteredProjects.length === 1 ? 'Project' : 'Projects'}`}
             </span>
           </div>
 
@@ -441,9 +503,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <Users size={12} />
                 Characters ({vaultCharacters.length})
               </button>
+              <button
+                type="button"
+                onClick={() => setLibraryFilter('exports')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                  libraryFilter === 'exports'
+                    ? 'bg-blue-950 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FolderArchive size={12} />
+                Saved Exports ({cloudExports.length})
+              </button>
             </div>
 
-            {onImportProject && libraryFilter !== 'characters' && (
+            {onImportProject && libraryFilter !== 'characters' && libraryFilter !== 'exports' && (
               <>
                 <button
                   type="button"
@@ -495,6 +569,154 @@ export const Dashboard: React.FC<DashboardProps> = ({
             onToggleLock={(char) => onToggleLockVaultCharacter?.(char)}
             onDelete={(id) => onDeleteVaultCharacter?.(id)}
           />
+        ) : libraryFilter === 'exports' ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'All Files' },
+                    { id: 'pdf', label: 'PDFs' },
+                    { id: 'cover', label: 'Covers' },
+                    { id: 'docx', label: 'DOCX' },
+                    { id: 'doc', label: 'Google Docs' },
+                    { id: 'video', label: 'Videos' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setExportCategoryFilter(cat.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      exportCategoryFilter === cat.id
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleCloudSync}
+                disabled={isSyncing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:border-blue-300 hover:text-blue-700 text-slate-600 text-xs font-semibold transition-colors"
+              >
+                <Cloud size={13} className={isSyncing ? 'animate-bounce' : ''} />
+                {isSyncing ? 'Refreshing...' : 'Refresh from Drive'}
+              </button>
+            </div>
+
+            {filteredExports.length === 0 ? (
+              <div className="text-center py-16 px-4 bg-white rounded-xl border-2 border-dashed border-slate-200 shadow-sm">
+                <div className="w-16 h-16 bg-blue-50 rounded-full flex items-center justify-center mx-auto mb-4 text-blue-600">
+                  <FolderArchive size={26} />
+                </div>
+                <h3 className="text-lg font-bold text-slate-900 mb-2">
+                  No synced exports yet
+                </h3>
+                <p className="text-slate-500 text-sm max-w-md mx-auto leading-relaxed">
+                  Every KDP PDF, standard PDF, front cover, DOCX, Google Doc, and cartoon video you export is automatically backed up to your private Google Drive Exports folder so nothing is ever lost.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm divide-y divide-slate-100 overflow-hidden">
+                {filteredExports.map((item) => {
+                  const IconComponent =
+                    item.category === 'video'
+                      ? Film
+                      : item.category === 'cover'
+                        ? ImageIcon
+                        : item.category === 'docx'
+                          ? FileDown
+                          : FileText;
+                  const typeLabel =
+                    item.category === 'pdf'
+                      ? 'PDF'
+                      : item.category === 'cover'
+                        ? 'Cover'
+                        : item.category === 'docx'
+                          ? 'DOCX'
+                          : item.category === 'doc'
+                            ? 'Google Doc'
+                            : item.category === 'video'
+                              ? 'Video'
+                              : 'File';
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-lg bg-blue-50 text-blue-700 border border-blue-100 flex items-center justify-center shrink-0">
+                          <IconComponent size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm text-slate-900 truncate">
+                            {item.fileName}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
+                            <span className="font-semibold text-slate-700">
+                              {typeLabel}
+                            </span>
+                            {item.projectTitle && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate max-w-[240px]">
+                                  {item.projectTitle}
+                                </span>
+                              </>
+                            )}
+                            {item.sizeBytes ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums">
+                                  {formatFileSize(item.sizeBytes)}
+                                </span>
+                              </>
+                            ) : null}
+                            {item.updatedAt ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{formatDate(item.updatedAt)}</span>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                        {isSafeHttpUrl(item.url) && (
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                          >
+                            <ExternalLink size={13} />
+                            Open in Drive
+                          </a>
+                        )}
+                        {onDeleteExport && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteExport(item.id)}
+                            className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                            title="Remove from Google Drive"
+                            aria-label={`Remove ${item.fileName} from Google Drive`}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         ) : filteredProjects.length === 0 ? (
           <div className="text-center py-16 sm:py-24 px-4 bg-white rounded-xl border-2 border-dashed border-slate-200 shadow-sm">
             <div className="w-16 h-16 sm:w-20 sm:h-20 bg-blue-50 rounded-full flex items-center justify-center mx-auto mb-5 sm:mb-6 text-blue-500">

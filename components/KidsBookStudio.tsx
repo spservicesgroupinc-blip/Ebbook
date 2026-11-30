@@ -5,6 +5,7 @@ import {
   ChildrensBackdropStyle,
   ChildrensConfig,
   ChildrensFontFamily,
+  CloudExportRecord,
   PicturePage,
   PicturePageLayout,
   User,
@@ -79,6 +80,7 @@ interface KidsBookStudioProps {
   onUpdatePages: (pages: PicturePage[]) => void;
   onGenerateCover: () => void;
   isGeneratingCover: boolean;
+  onExportSaved?: (record: CloudExportRecord) => void;
 }
 
 const kidsAudioCache = new Map<string, AudioBuffer>();
@@ -146,6 +148,7 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   onUpdatePages,
   onGenerateCover,
   isGeneratingCover,
+  onExportSaved,
 }) => {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
@@ -617,9 +620,17 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   const handleExportKdpPdf = async (autoPadTo24: boolean) => {
     setExportingKind('KDP Interior PDF');
     try {
-      const { totalPages } = await exportKidsBookToKdpPdf(project, { autoPadTo24 });
+      const { totalPages, driveExport } = await exportKidsBookToKdpPdf(project, {
+        autoPadTo24,
+        user,
+      });
+      if (driveExport) onExportSaved?.(driveExport);
       setShowExportModal(false);
-      showNotice(`KDP Interior PDF downloaded (${totalPages} single pages)!`);
+      showNotice(
+        driveExport
+          ? `KDP Interior PDF (${totalPages} pages) downloaded & backed up to Google Drive!`
+          : `KDP Interior PDF downloaded (${totalPages} single pages)!`
+      );
     } catch (e: any) {
       showNotice(e?.message || 'PDF export failed.', 'error');
     } finally {
@@ -630,8 +641,13 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   const handleExportCoverPng = async () => {
     setExportingKind('Front Cover PNG');
     try {
-      await exportKidsCoverPng(project);
-      showNotice('High-res Front Cover PNG downloaded!');
+      const { driveExport } = await exportKidsCoverPng(project, user);
+      if (driveExport) onExportSaved?.(driveExport);
+      showNotice(
+        driveExport
+          ? 'High-res Front Cover PNG downloaded & backed up to Google Drive!'
+          : 'High-res Front Cover PNG downloaded!'
+      );
     } catch (e: any) {
       showNotice(e?.message || 'Cover PNG export failed.', 'error');
     } finally {
@@ -642,8 +658,13 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   const handleExportCoverPdf = async () => {
     setExportingKind('Front Cover PDF');
     try {
-      await exportKidsCoverPdf(project);
-      showNotice('Print Front Cover PDF downloaded!');
+      const { driveExport } = await exportKidsCoverPdf(project, user);
+      if (driveExport) onExportSaved?.(driveExport);
+      showNotice(
+        driveExport
+          ? 'Print Front Cover PDF downloaded & backed up to Google Drive!'
+          : 'Print Front Cover PDF downloaded!'
+      );
     } catch (e: any) {
       showNotice(e?.message || 'Cover PDF export failed.', 'error');
     } finally {
@@ -654,8 +675,13 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
   const handleExportDocx = async () => {
     setExportingKind('Illustrated DOCX');
     try {
-      await exportKidsBookToDocx(project);
-      showNotice('Illustrated DOCX downloaded — ready for Word or Reedsy!');
+      const { driveExport } = await exportKidsBookToDocx(project, user);
+      if (driveExport) onExportSaved?.(driveExport);
+      showNotice(
+        driveExport
+          ? 'Illustrated DOCX downloaded & backed up to Google Drive!'
+          : 'Illustrated DOCX downloaded — ready for Word or Reedsy!'
+      );
     } catch (e: any) {
       showNotice(e?.message || 'DOCX export failed.', 'error');
     } finally {
@@ -670,9 +696,10 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
     }
     setExportingKind('Google Docs');
     try {
-      const url = await exportKidsBookToGoogleDocs(user, project);
-      showNotice('Exported to Google Docs!');
-      if (url) {
+      const { url, exportRecord } = await exportKidsBookToGoogleDocs(user, project);
+      if (exportRecord) onExportSaved?.(exportRecord);
+      showNotice('Exported to Google Docs & saved in your Drive folder!');
+      if (url && /^https?:\/\//i.test(url)) {
         const anchor = document.createElement('a');
         anchor.href = url;
         anchor.target = '_blank';
@@ -1053,6 +1080,8 @@ export const KidsBookStudio: React.FC<KidsBookStudioProps> = ({
             childrensConfig: config,
             picturePages: pages,
           }}
+          user={user}
+          onExportSaved={onExportSaved}
           onClose={() => setShowMovieStudio(false)}
           onVoiceChange={(nextVoice) => onUpdateProject({ audioVoice: nextVoice })}
         />

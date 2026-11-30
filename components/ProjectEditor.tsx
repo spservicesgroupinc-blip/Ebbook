@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { BookProject, BookOutline, ChapterContent, WritingStyle, User } from '../types';
+import { BookProject, BookOutline, ChapterContent, CloudExportRecord, WritingStyle, User } from '../types';
 import { generateOutline, generateImage } from '../services/ai';
 import { getUserDefaultAuthorName } from '../services/cloud';
 import {
@@ -22,6 +22,7 @@ interface ProjectEditorProps {
   isGeneratingGlobal: boolean;
   user?: User;
   onOpenModels?: () => void;
+  onExportSaved?: (record: CloudExportRecord) => void;
 }
 
 const STEPS = [
@@ -46,7 +47,8 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
   onStartGeneration,
   isGeneratingGlobal,
   user,
-  onOpenModels
+  onOpenModels,
+  onExportSaved
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [localTitle, setLocalTitle] = useState(project.title);
@@ -460,6 +462,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
 
           {project.currentStep === 2 && project.outline && (
             <BookReader 
+              projectId={project.id}
               outline={project.outline} 
               chapters={project.chapters} 
               selectedVoice={project.audioVoice || 'Kore'}
@@ -472,6 +475,7 @@ export const ProjectEditor: React.FC<ProjectEditorProps> = ({
               user={user}
               authorName={effectiveAuthorName}
               onAuthorNameChange={handleAuthorNameChange}
+              onExportSaved={onExportSaved}
             />
           )}
 

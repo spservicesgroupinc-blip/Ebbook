@@ -4,6 +4,7 @@ import {
   BookProject,
   CharacterBibleEntry,
   ChildrensConfig,
+  CloudExportRecord,
   PicturePage,
   User,
   VaultCharacter,
@@ -46,6 +47,7 @@ interface KidsProjectEditorProps {
   onOpenModels?: () => void;
   vaultCharacters?: VaultCharacter[];
   onSaveVaultCharacter?: (character: VaultCharacter) => void;
+  onExportSaved?: (record: CloudExportRecord) => void;
 }
 
 const KIDS_STEPS = [
@@ -69,6 +71,7 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
   onOpenModels,
   vaultCharacters = [],
   onSaveVaultCharacter,
+  onExportSaved,
 }) => {
   const [localTitle, setLocalTitle] = useState(project.title);
   const [isGeneratingStoryboard, setIsGeneratingStoryboard] = useState(false);
@@ -471,6 +474,7 @@ export const KidsProjectEditor: React.FC<KidsProjectEditorProps> = ({
               }
               onGenerateCover={handleGenerateCover}
               isGeneratingCover={isGeneratingCover}
+              onExportSaved={onExportSaved}
             />
           )}
         </div>

@@ -1,4 +1,4 @@
-import { BookProject, User, VaultCharacter } from '../types';
+import { BookProject, CloudExportRecord, User, VaultCharacter } from '../types';
 
 const DB_PREFIX = 'LoreDB_user_';
 const STORE_PROJECTS = 'projects';
@@ -156,6 +156,42 @@ export const StorageService = {
       const store = tx.objectStore(STORE_SETTINGS);
       if (id) store.put(id, 'activeProjectId');
       else store.delete('activeProjectId');
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+    });
+  },
+
+  async getCloudExports(userKey: string): Promise<CloudExportRecord[]> {
+    if (!userKey) return [];
+    const db = await initUserDB(userKey);
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_SETTINGS, 'readonly');
+      const store = tx.objectStore(STORE_SETTINGS);
+      const request = store.get('cloudExports');
+      request.onsuccess = () => {
+        db.close();
+        resolve(Array.isArray(request.result) ? request.result : []);
+      };
+      request.onerror = () => {
+        db.close();
+        resolve([]);
+      };
+    });
+  },
+
+  async saveCloudExports(userKey: string, exportsList: CloudExportRecord[]): Promise<void> {
+    if (!userKey) return;
+    const db = await initUserDB(userKey);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+      const store = tx.objectStore(STORE_SETTINGS);
+      store.put(exportsList, 'cloudExports');
       tx.oncomplete = () => {
         db.close();
         resolve();

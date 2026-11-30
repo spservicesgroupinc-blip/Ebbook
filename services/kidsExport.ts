@@ -9,7 +9,13 @@ import {
   Paragraph,
   TextRun,
 } from 'docx';
-import { BookProject, ChildrensBackdropStyle, ChildrensFontFamily, User } from '../types';
+import {
+  BookProject,
+  ChildrensBackdropStyle,
+  ChildrensFontFamily,
+  CloudExportRecord,
+  User,
+} from '../types';
 import {
   calculateKdpInteriorPages,
   createDefaultChildrensConfig,
@@ -17,7 +23,7 @@ import {
   toDataUri,
 } from './kidsPresets';
 import { typographizeText } from './pdfExporter';
-import { CloudService } from './cloud';
+import { blobToBase64, CloudService, jsPdfToBase64 } from './cloud';
 
 function sanitizeFileName(title: string, suffix = ''): string {
   const base =
@@ -742,17 +748,43 @@ export async function buildKidsKdpPdfDocument(
 
 export async function exportKidsBookToKdpPdf(
   project: BookProject,
-  options?: { autoPadTo24?: boolean }
-): Promise<{ totalPages: number }> {
+  options?: { autoPadTo24?: boolean; user?: User }
+): Promise<{
+  totalPages: number;
+  fileName: string;
+  driveExport: CloudExportRecord | null;
+}> {
   const doc = await buildKidsKdpPdfDocument(project, options);
   const totalPages = doc.getNumberOfPages();
   const config = createDefaultChildrensConfig(project.childrensConfig);
   const bleedTag = config.includeBleed ? 'kdp_bleed' : 'kdp_nobleed';
-  doc.save(`${sanitizeFileName(project.outline?.title || project.title, bleedTag)}.pdf`);
-  return { totalPages };
+  const fileName = `${sanitizeFileName(project.outline?.title || project.title, bleedTag)}.pdf`;
+  doc.save(fileName);
+
+  let driveExport: CloudExportRecord | null = null;
+  if (options?.user) {
+    try {
+      const base64Data = await jsPdfToBase64(doc);
+      driveExport = await CloudService.saveExportFile(options.user, {
+        fileName,
+        mimeType: 'application/pdf',
+        base64Data,
+        category: 'pdf',
+        projectId: project.id,
+        projectTitle: project.outline?.title || project.title,
+      });
+    } catch (err) {
+      console.warn('Could not back up KDP PDF to Google Drive:', err);
+    }
+  }
+
+  return { totalPages, fileName, driveExport };
 }
 
-export async function exportKidsCoverPng(project: BookProject): Promise<void> {
+export async function exportKidsCoverPng(
+  project: BookProject,
+  user?: User
+): Promise<{ fileName: string; driveExport: CloudExportRecord | null }> {
   const coverImage = project.outline?.coverImage;
   if (!coverImage) {
     throw new Error('Please generate a front cover first.');
@@ -768,13 +800,32 @@ export async function exportKidsCoverPng(project: BookProject): Promise<void> {
   }
   const bytes = dataUrlToUint8Array(dataUrl);
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/png' });
-  triggerBlobDownload(
-    blob,
-    `${sanitizeFileName(project.outline?.title || project.title, 'front_cover')}.png`
-  );
+  const fileName = `${sanitizeFileName(project.outline?.title || project.title, 'front_cover')}.png`;
+  triggerBlobDownload(blob, fileName);
+
+  let driveExport: CloudExportRecord | null = null;
+  if (user) {
+    try {
+      driveExport = await CloudService.saveExportFile(user, {
+        fileName,
+        mimeType: 'image/png',
+        base64Data: dataUrl,
+        category: 'cover',
+        projectId: project.id,
+        projectTitle: project.outline?.title || project.title,
+      });
+    } catch (err) {
+      console.warn('Could not back up Front Cover PNG to Google Drive:', err);
+    }
+  }
+
+  return { fileName, driveExport };
 }
 
-export async function exportKidsCoverPdf(project: BookProject): Promise<void> {
+export async function exportKidsCoverPdf(
+  project: BookProject,
+  user?: User
+): Promise<{ fileName: string; driveExport: CloudExportRecord | null }> {
   const coverImage = project.outline?.coverImage;
   if (!coverImage) {
     throw new Error('Please generate a front cover first.');
@@ -797,7 +848,27 @@ export async function exportKidsCoverPdf(project: BookProject): Promise<void> {
     throw new Error('Could not process front cover image.');
   }
   doc.addImage(cropped, 'JPEG', 0, 0, pageW, pageH, undefined, 'FAST');
-  doc.save(`${sanitizeFileName(project.outline?.title || project.title, 'front_cover')}.pdf`);
+  const fileName = `${sanitizeFileName(project.outline?.title || project.title, 'front_cover')}.pdf`;
+  doc.save(fileName);
+
+  let driveExport: CloudExportRecord | null = null;
+  if (user) {
+    try {
+      const base64Data = await jsPdfToBase64(doc);
+      driveExport = await CloudService.saveExportFile(user, {
+        fileName,
+        mimeType: 'application/pdf',
+        base64Data,
+        category: 'cover',
+        projectId: project.id,
+        projectTitle: project.outline?.title || project.title,
+      });
+    } catch (err) {
+      console.warn('Could not back up Front Cover PDF to Google Drive:', err);
+    }
+  }
+
+  return { fileName, driveExport };
 }
 
 export async function buildKidsDocxDocument(project: BookProject): Promise<Document> {
@@ -992,19 +1063,40 @@ export async function buildKidsDocxDocument(project: BookProject): Promise<Docum
   });
 }
 
-export async function exportKidsBookToDocx(project: BookProject): Promise<void> {
+export async function exportKidsBookToDocx(
+  project: BookProject,
+  user?: User
+): Promise<{ fileName: string; driveExport: CloudExportRecord | null }> {
   const doc = await buildKidsDocxDocument(project);
   const blob = await Packer.toBlob(doc);
-  triggerBlobDownload(
-    blob,
-    `${sanitizeFileName(project.outline?.title || project.title, 'illustrated')}.docx`
-  );
+  const fileName = `${sanitizeFileName(project.outline?.title || project.title, 'illustrated')}.docx`;
+  triggerBlobDownload(blob, fileName);
+
+  let driveExport: CloudExportRecord | null = null;
+  if (user) {
+    try {
+      const base64Data = await blobToBase64(blob);
+      driveExport = await CloudService.saveExportFile(user, {
+        fileName,
+        mimeType:
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        base64Data,
+        category: 'docx',
+        projectId: project.id,
+        projectTitle: project.outline?.title || project.title,
+      });
+    } catch (err) {
+      console.warn('Could not back up Illustrated DOCX to Google Drive:', err);
+    }
+  }
+
+  return { fileName, driveExport };
 }
 
 export async function exportKidsBookToGoogleDocs(
   user: User,
   project: BookProject
-): Promise<string> {
+): Promise<{ url: string; exportRecord: CloudExportRecord | null }> {
   const title = project.outline?.title || project.title || 'Untitled Storybook';
   const description = project.outline?.description || '';
   const pages = project.picturePages || [];
@@ -1015,7 +1107,14 @@ export async function exportKidsBookToGoogleDocs(
     content: `${p.storyText}\n\n[Illustration Brief: ${p.illustrationPrompt}]`,
   }));
 
-  return CloudService.exportToDoc(user, title, description, chaptersPayload, project.authorName);
+  return CloudService.exportToDocWithRecord(
+    user,
+    title,
+    description,
+    chaptersPayload,
+    project.authorName,
+    project.id
+  );
 }
 
 export function getKdpReadinessSummary(project: BookProject) {

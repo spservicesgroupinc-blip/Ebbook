@@ -207,6 +207,39 @@ export interface User {
   sessionToken?: string;
 }
 
+export type CloudExportCategory =
+  | 'pdf'
+  | 'cover'
+  | 'docx'
+  | 'video'
+  | 'doc'
+  | 'other';
+
+export interface CloudExportRecord {
+  id: string;
+  fileName: string;
+  category: CloudExportCategory;
+  mimeType: string;
+  url: string;
+  downloadUrl?: string;
+  projectId?: string;
+  projectTitle?: string;
+  sizeBytes?: number;
+  updatedAt: number;
+}
+
+export interface SyncedUserSettings {
+  modelPreferences?: {
+    writing: string;
+    editing: string;
+    image: string;
+    transcription: string;
+    tts: string;
+  };
+  defaultAuthorName?: string;
+  updatedAt: number;
+}
+
 export enum AppView {
   AUTH = 'AUTH',
   DASHBOARD = 'DASHBOARD',
